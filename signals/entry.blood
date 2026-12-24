@@ -1,0 +1,166 @@
+/// Signals for text and position: the text input and the XY pad.
+namespace totem
+
+/// What a text input reports: each change, then the whole text again when Enter submits it.
+@derive(Eq, Show)
+pub struct Draft { pub text: str, pub submitted: bool = false }
+
+pub struct TextInput {
+    pub disabled: bool = false
+    pub width: f32 = 248.0
+    pub label: bool = false
+    /// Tokens used, and how many there are.
+    pub tokens: Option<(u64, u64)> = .None
+    /// Share of the budget used, from 0 to 100.
+    pub budget: Option<f64> = .None
+    pub mode: str = ""
+    pub target: str = ""
+    pub shortcut: Option<Binding> = .None
+    /// Seconds since the last submission.
+    pub last: Option<f64> = .None
+}
+
+/// One line of text. The flag reads DRAFT while there is something to send, and LOCKED when disabled.
+pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opts: TextInput, on: |move Draft| -> Msg) {
+    column(mut v, key, 8.0) { mut v =>
+        if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Muted }]) }
+        let flag: str = if opts.disabled { "LOCKED" } else if text.len() > 0 { "DRAFT" } else { "READY" }
+        let flag_w = width_of(flag)
+        control(mut v, "field", opts.width, 35.0, opts.disabled) { mut v =>
+            if opts.disabled {
+                surface(mut v, "locked", opts.width, 35.0) { mut v =>
+                    px(mut v, 0.0, 0.0, opts.width, 35.0, .Ink)
+                    outline(mut v, 0.0, 0.0, opts.width, 35.0, .Line)
+                    ink(mut v, 11.0, 11.0, fit(text, ((opts.width - 34.0 - flag_w) / CELL).to_u64()), .Paper)
+                    speak(mut v, text)
+                }
+            } else {
+                let style = v.style(ui.Style {
+                    bg: .Some((if text.len() > 0 { Tone.Panel } else { Tone.Ink }).color())
+                    border_w: 1.0
+                    border: .Some(Tone.Line.color())
+                    hover_border: .Some(Tone.Muted.color())
+                    pressed_border: .Some(Tone.Blue.color())
+                    // An empty field shows its label as the placeholder.
+                    color: .Some((if text.len() > 0 { Tone.Paper } else { Tone.Muted }).color())
+                    caret_ink: .Some(Tone.Blue.color())
+                    pad: ui.Insets { left: 11.0, top: 11.0, right: flag_w + 23.0, bottom: 11.0 }
+                    font: font(11.0)
+                })
+                v.field("input", label, text, ui.FieldSpec { w: .Fill, h: .Fill, style }) { move t => on(Draft { text: move t }) }
+                v.on_input { move ev =>
+                    if plain_key(ev) is .Some(.Enter) { .Send(on(Draft { text: text.clone(), submitted: true })) } else { .Pass }
+                }
+            }
+            surface(mut v, "flag", opts.width, 35.0) { mut v =>
+                ink(mut v, opts.width - 11.0 - flag_w, 11.0, flag, if opts.disabled { .Muted } else if text.len() > 0 { .Pink } else { .Blue })
+            }
+            v.decorative()
+        }
+        text_tail(mut v, opts)
+    }
+}
+
+priv fn text_tail<Msg>(mut v: ui.View<Msg>, opts: TextInput) {
+    if opts.tokens is .Some(t) {
+        strip(mut v, "tokens", [
+            .Value { text: "${t.0}", treatment: .Plain }, .Text { text: "/", tone: .Muted }
+            .Value { text: "${t.1}", treatment: .Plain }, .Gap(6.0), .Text { text: "TOK", tone: .Muted }
+        ])
+    }
+    if opts.budget is .Some(used) { meter(mut v, "budget", used, Meter { scale: false }) }
+    if opts.mode.len() > 0 {
+        strip(mut v, "mode", [.Text { text: "MODE", tone: .Muted }, .Gap(6.0), .Text { text: opts.mode.clone(), tone: .Green }])
+    }
+    if opts.target.len() > 0 {
+        strip(mut v, "target", [.Text { text: "TO", tone: .Muted }, .Gap(6.0), .Text { text: opts.target.clone(), tone: .Paper }])
+    }
+    if opts.shortcut is .Some(b) { binding(mut v, "shortcut", b) }
+    if opts.last is .Some(s) {
+        let bits: Vec<Bit> = []
+        push_time(mut bits, .Elapsed(s), Time { label: "SENT" })
+        strip(mut v, "last", bits)
+    }
+}
+
+pub struct XYPad {
+    pub x: Range = PAD
+    pub y: Range = PAD
+    pub disabled: bool = false
+    /// Axis names, shown above the pad.
+    pub axes: Option<(str, str)> = .None
+    pub grid: bool = false
+    pub coordinates: bool = false
+    /// Earlier positions, oldest first.
+    pub trail: Option<[Point]> = .None
+    pub binding: Option<Binding> = .None
+}
+
+/// Sets two values at once. Arrow keys move one step on an axis, with Shift ten.
+pub fn xy_pad<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<Point>, opts: XYPad, on: |Edit<Point>| -> Msg) {
+    let now = Point { x: opts.x.snap(setting.value.x), y: opts.y.snap(setting.value.y) }
+    column(mut v, key, 6.0) { mut v =>
+        if opts.axes is .Some(names) {
+            strip(mut v, "axes", [.Text { text: names.0.clone(), tone: .Blue }, .Gap(16.0), .Text { text: names.1.clone(), tone: .Pink }])
+        }
+        control(mut v, "control", PLOT, PLOT, opts.disabled) { mut v =>
+            if !opts.disabled {
+                hit(mut v, label, on(Edit { value: now, phase: .Commit }))
+                v.describe(0, spot(now))
+                v.on_drag { ev =>
+                    let fx = ((ev.x - ev.rect.x) / PLOT).to_f64()
+                    let fy = (1.0 - (ev.y - ev.rect.y) / PLOT).to_f64()
+                    .Some(on(Edit { value: Point { x: opts.x.at(fx), y: opts.y.at(fy) }, phase: phase_of(ev.kind) }))
+                }
+                v.on_input { move ev =>
+                    match nudge(now, opts.x, opts.y, ev) { .Some(value) => .Send(on(Edit { value, phase: .Commit })), .None => .Pass }
+                }
+            }
+            pad_layers(mut v, now, opts)
+        }
+        if opts.coordinates { strip(mut v, "coordinates", pair("", now, .Cartesian)) }
+        if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+    }
+}
+
+/// Where an arrow key takes the pad, or `.None` for any other key.
+@budget(max_heap_allocs: 0)
+priv fn nudge(now: Point, x: Range, y: Range, ev: ui.InputEvent) -> Option<Point> {
+    let .Key { key, .. } = ev.kind else { return .None }
+    if ev.mods != (ui.Mods { shift: ev.mods.shift }) { return .None }
+    let steps = if ev.mods.shift { 10.0 } else { 1.0 }
+    match key {
+        .Right => .Some(Point { x: x.snap(now.x + steps * x.step), y: now.y })
+        .Left => .Some(Point { x: x.snap(now.x - steps * x.step), y: now.y })
+        .Up => .Some(Point { x: now.x, y: y.snap(now.y + steps * y.step) })
+        .Down => .Some(Point { x: now.x, y: y.snap(now.y - steps * y.step) })
+        _ => .None
+    }
+}
+
+priv fn pad_layers<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad) {
+    layer(mut v, "idle", .Idle) { mut v => pad_plot(mut v, now, opts, .Idle) }
+    if opts.disabled { return }
+    layer(mut v, "hover", .Hover) { mut v => pad_plot(mut v, now, opts, .Hover) }
+    layer(mut v, "press", .Press) { mut v => pad_plot(mut v, now, opts, .Press) }
+}
+
+priv fn pad_plot<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad, when: When) {
+    if when == .Hover { px(mut v, 0.0, 0.0, PLOT, PLOT, .Panel) }
+    if opts.grid { dot_grid(mut v) }
+    surface(mut v, "marks", PLOT, PLOT) { mut v => pad_marks(mut v, now, opts, when) }
+}
+
+priv fn pad_marks<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad, when: When) {
+    px(mut v, 1.0, 64.0, 126.0, 1.0, .Line)
+    px(mut v, 64.0, 1.0, 1.0, 126.0, .Line)
+    if opts.grid { grid_marks(mut v, Grid {}) }
+    if opts.trail is .Some(points) {
+        trail_marks(mut v, points, MovementTrail { x: opts.x, y: opts.y, points: false })
+    }
+    outline(mut v, 0.0, 0.0, PLOT, PLOT, if when == .Hover { .Muted } else { .Line })
+    let at = project(now, opts.x, opts.y)
+    if when == .Press { px(mut v, at.0 - 4.0, at.1 - 4.0, 8.0, 8.0, .Blue) }
+    px(mut v, at.0 - 2.0, at.1 - 2.0, 4.0, 4.0, .Paper)
+    if when != .Idle { sprite(mut v, at.0 - 6.0, at.1 - 6.0, totem.art.GRIP, .Blue) }
+}

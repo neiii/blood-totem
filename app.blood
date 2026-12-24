@@ -1,0 +1,87 @@
+/// Running a kit app: the font, the window loop, and stepped motion.
+namespace totem
+
+/// Registers Departure Mono on a window you opened yourself. `path` is the font file, looked up
+/// from the folder the app was started in; without it the kit tries an installed Departure Mono, then the system's monospace.
+pub fn install_font(mut sh: ui.Window, path: str) -> bool needs { ui.WindowHost } {
+    if path.len() > 0 && sh.font(FACE, path, 0) { return true }
+    if sh.font(FACE, "Departure Mono", 0) { return true }
+    for name in ["Cascadia Mono", "Menlo", "DejaVu Sans Mono", "Adwaita Mono", "Noto Sans Mono", "Liberation Mono"] {
+        if sh.font(FACE, name, 0) { return false }
+    }
+    false
+}
+
+/// Opens a window, installs the font and runs until it closes. Like `ui.run`, it returns 0, or 2
+/// if no window could be opened.
+@inline
+pub fn run<S, Msg: std.Clone + std.Storable>(
+    title: str,
+    w: f32,
+    h: f32,
+    font_path: str,
+    move state: S,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
+) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(w, h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let _ = install_font(mut sh, font_path)
+    let scene = ui.Scene.new<Msg>(w, h)
+    let s = move state
+    sh.run_with(mut scene, mut s, 16, draw, on)
+    0
+}
+
+/// Fill and padding for the root of a window.
+@budget(max_heap_allocs: 0)
+pub fn backdrop(pad: f32) -> ui.Style {
+    ui.Style { bg: .Some(Tone.Ink.color()), pad: ui.Insets.all(pad) }
+}
+
+/// Instruments step instead of gliding. 15 frames a second is the kit's own rate.
+pub const FPS: u32 = 15
+
+/// Time between steps: `cmds.after(totem.frame(totem.FPS), .Tick)`.
+pub fn frame(fps: u32) -> std.time.Duration {
+    std.time.millis((1000 / std.num.max<u32>(fps, 1)).to_i64())
+}
+
+/// A scope's sweep one frame later. It turns 60 degrees a second.
+@budget(max_heap_allocs: 0)
+pub fn sweep(angle: f64, fps: u32) -> f64 {
+    let next = angle + 60.0 / std.num.max<u32>(fps, 1).to_f64()
+    if next >= 360.0 { next - 360.0 } else { next }
+}
+
+/// Depth by whole pixels. `x` and `y` run from -1 to 1 across the instrument.
+@derive(Copy, Eq, Show)
+pub struct Parallax {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    /// Farthest a layer at depth 1 moves.
+    pub travel: f64 = 4.0
+}
+
+/// Points the layers at a position, such as the value of an `xy_pad`.
+@budget(max_heap_allocs: 0)
+pub fn Parallax.toward(p: Parallax, at: Point, x: Range, y: Range) -> Parallax {
+    Parallax { x: 2.0 * x.fraction(at.x) - 1.0, y: 1.0 - 2.0 * y.fraction(at.y), ..p }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Parallax.offset(p: Parallax, depth: f64) -> (f32, f32) {
+    let d = std.num.clamp<f64>(depth, -1.0, 1.0) * p.travel
+    (std.f64.round(std.num.clamp<f64>(p.x, -1.0, 1.0) * d).to_f32(), std.f64.round(std.num.clamp<f64>(p.y, -1.0, 1.0) * d).to_f32())
+}
+
+/// A layer that shifts with the parallax. It keeps `travel` points of room on every side, so
+/// neighbours never move.
+@inline
+pub fn depth<Msg>(mut v: ui.View<Msg>, key: str, p: Parallax, at: f64, body: |mut ui.View<Msg>| -> ()) {
+    let (dx, dy) = p.offset(at)
+    let room = p.travel.to_f32()
+    let pad = ui.Insets { left: room + dx, top: room + dy, right: room - dx, bottom: room - dy }
+    v.stack(key, ui.Box { w: .Hug, pad }) { mut v => body(mut v) }
+}

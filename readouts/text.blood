@@ -1,0 +1,242 @@
+/// Readouts made of words: labels, values, tags, headers and panels.
+namespace totem
+
+@derive(Copy, Eq, Show)
+pub struct Label { pub tone: Tone = .Paper, pub rule: bool = false }
+
+/// A caption. `rule` puts a bar in front of it.
+pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, opts: Label) {
+    let bits: Vec<Bit> = []
+    if opts.rule { bits.push(.Rule(opts.tone)); bits.push(.Gap(4.0)) }
+    push_text(mut bits, text, opts.tone)
+    strip(mut v, key, bits)
+}
+
+@derive(Eq, Show)
+pub struct Value { pub treatment: Treatment = .Inverse, pub prefix: str = "", pub unit: str = "" }
+
+/// A reading. Format numbers with `Format.text`.
+pub fn value<Msg>(mut v: ui.View<Msg>, key: str, text: str, opts: Value) {
+    let bits: Vec<Bit> = []
+    push_value(mut bits, opts.prefix, text, opts.unit, opts.treatment)
+    strip(mut v, key, bits)
+}
+
+/// A name on the left and its reading on the right.
+pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, name: str, text: str, treatment: Treatment) {
+    let vw = width_of(text) + 4.0
+    let w = std.num.max<f32>(144.0, width_of(name) + CELL + vw)
+    surface(mut v, key, w, 15.0) { mut v =>
+        ink(mut v, 0.0, 1.0, name, .Muted)
+        Bit.Value { text: text.clone(), treatment }.paint(mut v, w - vw)
+        speak(mut v, "$name $text")
+    }
+}
+
+/// One row of `status`.
+@derive(Eq, Show)
+pub struct Item { pub name: str, pub value: str }
+
+@derive(Eq, Show)
+pub struct Status { pub treatment: Treatment = .Inverse, pub rate: str = "", pub depth: str = "" }
+
+/// A table of chips. `rate` and `depth` fill the footer.
+pub fn status<Msg>(mut v: ui.View<Msg>, key: str, items: [Item], opts: Status) {
+    column(mut v, key, 2.0) { mut v =>
+        for i in 0..items.len() {
+            chip(mut v, "row$i", items[i].name, items[i].value, opts.treatment)
+        }
+        if opts.rate.len() + opts.depth.len() > 0 {
+            surface(mut v, "footer", 144.0, 37.0) { mut v =>
+                px(mut v, 0.0, 2.0, 144.0, 1.0, .Line)
+                ink(mut v, 0.0, 8.0, "RATE:${opts.rate}", .Green)
+                ink(mut v, 0.0, 22.0, "DEPTH:${opts.depth}", .Muted)
+                speak(mut v, "Rate ${opts.rate}, depth ${opts.depth}")
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Accent { Neutral, Signal, Secondary }
+
+@derive(Eq, Show)
+pub struct Callout { pub third: str = "", pub accent: Accent = .Neutral }
+
+/// Two or three lines beside a bracket. The first carries the accent.
+pub fn callout<Msg>(mut v: ui.View<Msg>, key: str, first: str, second: str, opts: Callout) {
+    let tone: Tone = match opts.accent { .Neutral => .Paper, .Signal => .Blue, .Secondary => .Pink }
+    let widest = std.num.max<f32>(width_of(first), std.num.max<f32>(width_of(second), width_of(opts.third)))
+    let h: f32 = 56.0
+    surface(mut v, key, std.num.max<f32>(72.0, widest + 8.0), h) { mut v =>
+        px(mut v, 0.0, 0.0, 1.0, h, tone)
+        px(mut v, 0.0, 0.0, 4.0, 1.0, tone)
+        px(mut v, 0.0, h - 1.0, 4.0, 1.0, tone)
+        ink(mut v, 8.0, 0.0, first, tone)
+        ink(mut v, 8.0, 13.0, second, .Paper)
+        ink(mut v, 8.0, 26.0, opts.third, .Paper)
+        speak(mut v, "$first, $second ${opts.third}")
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum TagState { Selected, Idle, Pinned }
+
+@derive(Eq, Show)
+pub struct DataTag { pub value: str = "", pub state: TagState = .Selected, pub leader: bool = true }
+
+/// The title and reading that hang off a target on a scope.
+pub fn data_tag<Msg>(mut v: ui.View<Msg>, key: str, title: str, opts: DataTag) {
+    let left: f32 = if opts.leader { 16.0 } else { 0.0 }
+    let selected = opts.state == .Selected
+    let rim: f32 = if selected { 0.0 } else { 1.0 }
+    let tw = width_of(title) + 4.0 + 2.0 * rim
+    let th = LINE + 2.0 * rim
+    let h = if opts.value.len() > 0 { th + LINE } else { th }
+    surface(mut v, key, left + std.num.max<f32>(tw, width_of(opts.value)) + 1.0, h) { mut v =>
+        if opts.leader { px(mut v, 9.0, 0.0, 1.0, h, .Muted) }
+        match opts.state {
+            .Selected => block(mut v, left, 0.0, title, .Ink, .Paper)
+            .Idle => tag_outline(mut v, left, tw, th, title, .Muted, .Paper)
+            .Pinned => tag_outline(mut v, left, tw, th, title, .Pink, .Pink)
+        }
+        ink(mut v, left, th, opts.value, .Paper)
+        speak(mut v, "$title ${opts.value}")
+    }
+}
+
+priv fn tag_outline<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, h: f32, text: str, rim: Tone, tone: Tone) {
+    px(mut v, x, 0.0, w, h, .Ink)
+    outline(mut v, x, 0.0, w, h, rim)
+    ink(mut v, x + 3.0, 1.0, text, tone)
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChannelState { Selected, Idle, Live }
+
+@derive(Copy, Eq, Show)
+pub struct FrequencyTag { pub state: ChannelState = .Selected, pub leader: bool = true }
+
+/// A radio channel.
+pub fn frequency_tag<Msg>(mut v: ui.View<Msg>, key: str, frequency: str, opts: FrequencyTag) {
+    let w = std.num.max<f32>(53.0, width_of(frequency) + 5.0)
+    let h: f32 = if opts.state == .Selected { 14.0 } else { 15.0 }
+    surface(mut v, key, w + 17.0, h) { mut v =>
+        if opts.leader { px(mut v, 11.0, 0.0, 1.0, h, .Muted) }
+        match opts.state {
+            .Selected => {
+                px(mut v, 16.0, 0.0, w, h, .Paper)
+                ink(mut v, 18.0, 0.0, frequency, .Ink)
+            }
+            .Idle => tag_outline(mut v, 16.0, w, h, frequency, .Muted, .Paper)
+            .Live => tag_outline(mut v, 16.0, w, h, frequency, .Green, .Green)
+        }
+        speak(mut v, frequency)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct WheelSlot { pub idle: bool = false, pub notched: bool = false, pub pinned: bool = false }
+
+/// One slot of an idea wheel.
+pub fn wheel_slot<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: WheelSlot) {
+    let rim: f32 = if opts.idle { 1.0 } else { 0.0 }
+    let text_w = width_of(name)
+    let w = text_w + 4.0 + 2.0 * rim + (if opts.pinned { 7.0 } else { 0.0 })
+    surface(mut v, key, w + (if opts.notched { 4.0 } else { 0.0 }), 15.0) { mut v =>
+        if opts.idle {
+            px(mut v, 0.0, 0.0, w, 15.0, .Ink)
+            outline(mut v, 0.0, 0.0, w, 15.0, .Muted)
+        } else {
+            px(mut v, 0.0, 0.0, w, 15.0, .Paper)
+        }
+        ink(mut v, 2.0 + rim, rim, name, if opts.idle { .Paper } else { .Ink })
+        if opts.pinned { px(mut v, text_w + 4.0 + rim, rim, 5.0, 5.0, .Pink) }
+        if opts.notched { px(mut v, w + 2.0, 0.0, 2.0, 2.0, if opts.idle { .Muted } else { .Paper }) }
+        speak(mut v, if opts.pinned { "$name, pinned" } else { name.clone() })
+    }
+}
+
+pub struct Header {
+    pub plain: bool = false
+    pub keys: Vec<FaceKey> = []
+    pub status: str = ""
+    pub simulation: str = ""
+    pub motion: str = ""
+}
+
+/// The top line of an instrument.
+pub fn header<Msg>(mut v: ui.View<Msg>, key: str, title: str, opts: Header) {
+    let tw = width_of(title) + 4.0
+    let keys_w: f32 = 0.0
+    for k in opts.keys { keys_w += keycap_width(k.key) }
+    let right = std.num.max<f32>(width_of(opts.simulation), width_of(opts.motion))
+    let left = std.num.max<f32>(tw + keys_w, width_of(opts.status))
+    let w = std.num.max<f32>(216.0, left + (if right > 0.0 { right + 8.0 } else { 0.0 }))
+    surface(mut v, key, w, 48.0) { mut v =>
+        if opts.plain {
+            ink(mut v, 2.0, 5.0, title, .Paper)
+        } else {
+            px(mut v, 0.0, 4.0, tw, 14.0, .Paper)
+            ink(mut v, 2.0, 4.0, title, .Ink)
+        }
+        let x = tw
+        for k in opts.keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone()) }
+        ink(mut v, 0.0, 25.0, opts.status, .Muted)
+        ink(mut v, w - width_of(opts.simulation), 1.0, opts.simulation, .Green)
+        ink(mut v, w - width_of(opts.motion), 16.0, opts.motion, .Pink)
+        speak(mut v, "$title ${opts.status} ${opts.simulation} ${opts.motion}")
+    }
+}
+
+/// A titled frame around `body`. `caption` sets the title as quiet text instead of a tab.
+@inline
+pub fn panel<Msg>(mut v: ui.View<Msg>, key: str, title: str, caption: bool, body: |mut ui.View<Msg>| -> ()) {
+    let frame = v.style(ui.Style {
+        bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some(Tone.Line.color()), pad: ui.Insets.all(2.0)
+    })
+    v.col(key, ui.Box { w: .Hug, min_w: 128.0, min_h: 56.0, gap: 4.0, style: frame }) { mut v =>
+        surface(mut v, "title", width_of(title) + 4.0, LINE) { mut v =>
+            if caption { ink(mut v, 0.0, 0.0, title, .Muted) } else { block(mut v, 0.0, 0.0, title, .Ink, .Paper) }
+            speak(mut v, title)
+        }
+        v.col("content", ui.Box { w: .Hug, pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 2.0 } }) { mut v =>
+            body(mut v)
+        }
+    }
+}
+
+/// Current palette, motion and variant names of a running instrument.
+pub fn controls<Msg>(mut v: ui.View<Msg>, key: str, palette: str, motion: str, variants: str, inline_row: bool) {
+    if inline_row {
+        let a = std.num.max<f32>(59.0, width_of(palette)) + 4.0
+        let b = a + std.num.max<f32>(35.0, width_of(variants)) + 4.0
+        surface(mut v, key, b + std.num.max<f32>(48.0, width_of(motion)), 15.0) { mut v =>
+            ink(mut v, 0.0, 1.0, palette, .Muted)
+            ink(mut v, a, 1.0, variants, .Muted)
+            ink(mut v, b, 1.0, motion, .Muted)
+            speak(mut v, "Palette $palette, variants $variants, motion $motion")
+        }
+        return
+    }
+    let widest = std.num.max<f32>(width_of(palette), std.num.max<f32>(width_of(motion), width_of(variants)))
+    let w = std.num.max<f32>(180.0, widest + 20.0)
+    surface(mut v, key, w, 145.0) { mut v =>
+        px(mut v, 0.0, 0.0, w, 145.0, .Ink)
+        outline(mut v, 0.0, 0.0, w, 145.0, .Line)
+        px(mut v, 5.0, 5.0, w - 10.0, LINE, .Paper)
+        ink(mut v, 7.0, 5.0, "CTRL", .Ink)
+        field_box(mut v, 29.0, w, "Palette", palette)
+        field_box(mut v, 70.0, w, "Motion", motion)
+        field_box(mut v, 110.0, w, "Variants", variants)
+        speak(mut v, "Palette $palette, motion $motion, variants $variants")
+    }
+}
+
+/// A box with its name set into the top edge.
+priv fn field_box<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, name: str, text: str) {
+    outline(mut v, 5.0, y, w - 10.0, 30.0, .Line)
+    px(mut v, 10.0, y - 7.0, width_of(name) + 4.0, LINE, .Ink)
+    ink(mut v, 12.0, y - 6.0, name, .Muted)
+    ink(mut v, 10.0, y + 11.0, text, .Muted)
+}

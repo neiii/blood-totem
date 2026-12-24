@@ -1,0 +1,220 @@
+/// Pixel painting on the open group. Use these to build your own instruments in the same hand:
+///
+/// ```blood
+/// totem.surface(mut v, "tick", 20.0, 13.0) { mut v =>
+///     totem.px(mut v, 0.0, 6.0, 20.0, 1.0, .Line)
+///     totem.ink(mut v, 0.0, 0.0, "UP", .Blue)
+/// }
+/// ```
+///
+/// Paint before declaring children: `ui` attaches marks only to a group that has none yet.
+namespace totem
+
+/// Face slot the kit registers Departure Mono in.
+pub const FACE: u8 = ui.FACE_USER
+
+/// Kit font at `size` points. 11, 22 and 33 land on the pixel grid.
+@budget(max_heap_allocs: 0)
+pub fn font(size: f32) -> ui.Font { ui.Font.sized(size, FACE) }
+
+/// Width of `text` in tracked 11-point cells. Wide characters take two.
+@budget(max_heap_allocs: 0)
+pub fn width_of(text: str) -> f32 { std.text.str_width(text).to_f32() * CELL }
+
+/// A fixed-size box to paint in.
+@inline
+pub fn surface<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => body(mut v) }
+}
+
+/// A surface that cuts off whatever is painted past its edges.
+@inline
+priv fn clipped<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v => body(mut v) }
+}
+
+/// One rectangle.
+pub fn px<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone) {
+    px_faded(mut v, x, y, w, h, tone, 1.0)
+}
+
+/// One rectangle at `alpha`, as it would look blended in sRGB over the kit's dark ground.
+pub fn px_faded<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone, alpha: f32) {
+    if !(w > 0.0 && h > 0.0) { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: tone.color().with_alpha(faded(alpha)) })
+}
+
+/// `ui` blends in linear light. This is the alpha that matches an sRGB blend over near-black.
+@budget(max_heap_allocs: 0)
+priv fn faded(alpha: f32) -> f32 {
+    if alpha >= 1.0 { 1.0 } else { std.f32.pow(ui.clamp01(alpha), 2.2) }
+}
+
+/// A one-pixel outline inside the box.
+pub fn outline<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: tone.color()
+    })
+}
+
+/// A sprite from `totem.art`: `[x, y, w, h]` runs in one ink.
+pub fn sprite<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, runs: [[u8; 4]], tone: Tone) {
+    for r in runs {
+        px(mut v, x + r[0].to_f32(), y + r[1].to_f32(), r[2].to_f32(), r[3].to_f32(), tone)
+    }
+}
+
+/// Tracked 11-point text. `y` is the top of its 13-point line box.
+pub fn ink<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) {
+    glyphs(mut v, x, y, text, tone, 11.0, CELL, LINE)
+}
+
+/// Text on a fixed grid of `cell` points, one mark for each character, so tracking is exact.
+priv fn glyphs<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone, size: f32, cell: f32, line: f32) {
+    let color = tone.color()
+    let at: u64 = 0
+    let col: f32 = 0.0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        let g = text[at..next]
+        let w = std.text.grapheme_width(g).to_f32() * cell
+        if g != " " {
+            let _ = v.paint_text(g, ui.PaintText {
+                at: ui.Rect.new(x + col, y, w + cell, line), color, font: font(size)
+            })
+        }
+        col += w
+        at = next
+    }
+}
+
+/// `text` on a block of `back`, one point of padding above and below: the kit's inverse label.
+priv fn block<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone, back: Tone) {
+    px(mut v, x, y, width_of(text) + 4.0, LINE, back)
+    ink(mut v, x + 2.0, y, text, tone)
+}
+
+/// A layer of dither or dotted lines over the open surface.
+///
+/// Direct3D draws at most 4,096 quads in a window and drops the rest without a word. A dashed
+/// stroke covers a whole row of dots in one instance, so nothing here is drawn dot by dot.
+@inline
+priv fn screen<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, body: |mut ui.canvas.Ctx| -> ()) {
+    v.canvas_static(key, ui.Size { w, h }) { mut c => body(mut c) }
+    v.decorative()
+}
+
+/// Dashes from `a` to `b`: `on` points inked out of every `period`. `a` and `b` are pixel centres
+/// across the line and pixel edges along it.
+priv fn dashed(mut c: ui.canvas.Ctx, a: (f32, f32), b: (f32, f32), width: f32, on: f32, period: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(a.0, a.1), ui.canvas.Pt.new(b.0, b.1), ui.canvas.StrokeStyle {
+        width, ink, dash_period: period, dash_duty: on / period, caps: ui.CAP_DASH
+    })
+}
+
+/// The kit's dither: `cell`-sized squares, alternating. `phase` picks which half is inked.
+priv fn dither(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, cell: f32, phase: u64, tone: Tone) {
+    if !(w > 0.0 && h > 0.0) { return }
+    // Run along the longer side to spend the fewest strokes.
+    let tall = h > w
+    let n = std.f32.ceil((if tall { w } else { h }) / cell).to_u64()
+    for i in 0..n {
+        let across = (i.to_f32() + 0.5) * cell
+        let skip: f32 = if (i + phase) % 2 == 0 { 0.0 } else { cell }
+        if tall {
+            dashed(mut c, (x + across, y + skip), (x + across, y + h), cell, cell, 2.0 * cell, tone.color())
+        } else {
+            dashed(mut c, (x + skip, y + across), (x + w, y + across), cell, cell, 2.0 * cell, tone.color())
+        }
+    }
+}
+
+/// Every pixel from `a` to `b`, by Bresenham's line. `each` gets the step index and pixel.
+@inline
+priv fn walk(a: (f32, f32), b: (f32, f32), each: |u64, f32, f32| -> ()) {
+    let x = a.0
+    let y = a.1
+    let dx = std.f32.abs(b.0 - x)
+    let dy = std.f32.abs(b.1 - y)
+    let sx: f32 = if x < b.0 { 1.0 } else { -1.0 }
+    let sy: f32 = if y < b.1 { 1.0 } else { -1.0 }
+    let error = dx - dy
+    let steps = std.num.max<f32>(dx, dy).to_u64()
+    for i in 0..=steps {
+        each(i, x, y)
+        let twice = 2.0 * error
+        if twice >= -dy { error -= dy; x += sx }
+        if twice <= dx { error += dx; y += sy }
+    }
+}
+
+/// Reads `text` to screen readers without drawing it. Painted marks are invisible to them.
+priv fn speak<Msg>(mut v: ui.View<Msg>, text: str) {
+    let quiet = v.style(ui.Style {
+        color: .Some(ui.Color.clear()), font: font(11.0), skip_text_measure: true
+    })
+    v.text_box("text", text, .Fill, .Fill, quiet)
+}
+
+/// Which pointer state a layer of a control is drawn in.
+@derive(Copy, Eq)
+enum When { Idle, Hover, Press }
+
+@budget(max_heap_allocs: 0)
+fn When.opacity(w: When, now: When) -> f32 { if w == now { 1.0 } else { 0.0 } }
+
+/// A picture of a control in one pointer state. The engine swaps layers without a rebuild.
+@inline
+priv fn layer<Msg>(mut v: ui.View<Msg>, key: str, when: When, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style {
+        opacity: when.opacity(.Idle)
+        hover_opacity: .Some(when.opacity(.Hover))
+        pressed_opacity: .Some(when.opacity(.Press))
+        inherit_hover: true
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style }) { mut v =>
+        body(mut v)
+        v.decorative()
+    }
+}
+
+/// The clear button under a control's layers. It owns the pointer, focus ring and accessible name.
+priv fn hit<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    // Without `focus_for`, `ui` tracks keyboard focus but draws nothing for it.
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero()
+        focus_for: v.scope_id().child("action")
+    })
+    v.button_box("action", label, .Fill, .Fill, style, move msg)
+}
+
+/// The key in an event, when no modifier is held.
+///
+/// Controls read their keys through `View.on_input`, which runs against the current state for every
+/// event. `View.on_key` stores its message at the last redraw, so a second press within the same
+/// frame would repeat the first.
+@budget(max_heap_allocs: 0)
+priv fn plain_key(ev: ui.InputEvent) -> Option<ui.KeyIn> {
+    match ev.kind { .Key { key, .. } if ev.mods == (ui.Mods {}) => .Some(key), _ => .None }
+}
+
+/// A control's outer box: fixed size, dimmed when disabled.
+@inline
+priv fn control<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, disabled: bool, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { opacity: if disabled { DISABLED_OPACITY } else { 1.0 } })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Column that hugs its content: the usual stack of a component and its readouts.
+@inline
+priv fn column<Msg>(mut v: ui.View<Msg>, key: str, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Hug, gap }) { mut v => body(mut v) }
+}
+
+@inline
+priv fn line<Msg>(mut v: ui.View<Msg>, key: str, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Hug, gap, align: .Center }) { mut v => body(mut v) }
+}

@@ -1,0 +1,96 @@
+namespace totem.readouts_tests
+
+fn rows(pieces: Vec<totem.Piece>, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in 0..n {
+        let row: str = ""
+        for p in pieces { if p.row == r { row.push(p.text) } }
+        out.push(move row)
+    }
+    out
+}
+
+test "chat text wraps at spaces, keeps newlines and splits long words" {
+    let runs: Vec<totem.Run> = [totem.Run { text: "one two " }, totem.Run { text: "three", highlight: .Some(.Pink) }, totem.Run { text: "\n\nabcdefghijkl" }]
+    let (pieces, n) = totem.flow_runs(runs, 9)
+    let got = rows(pieces, n)
+    assert n == 5
+    assert got[0].trim() == "one two"
+    assert got[1] == "three"
+    assert got[2] == ""
+    assert got[3] == "abcdefghi" && got[4] == "jkl"
+}
+
+test "text is cut to its cell count" {
+    assert totem.fit("KICK 03", 7) == "KICK 03"
+    assert totem.fit("SNARE DRUM", 6) == "SNAR.."
+    assert totem.width_of("GAIN") == 32.0
+    assert totem.width_of("音") == 16.0
+}
+
+test "clocks cut fractions and never round up" {
+    let bits: Vec<totem.Bit> = []
+    totem.push_time(mut bits, .Elapsed(59.999), totem.Time { fraction: true })
+    assert bits.len() == 3
+    assert bits[1] is .Text { text, .. } && text == "00:59"
+    assert bits[2] is .Text { text, .. } && text == ".99"
+}
+
+test "a coordinate keeps two digits and drops noise" {
+    assert totem.coordinate(6.0) == "06"
+    assert totem.coordinate(-8.0) == "-08"
+    assert totem.coordinate(19.7989) == "19.8"
+    assert totem.coordinate(-0.001) == "00"
+}
+
+test "sweeps turn and wrap" {
+    assert totem.sweep(0.0, 15) == 4.0
+    assert totem.sweep(358.0, 15) == 2.0
+    let p = totem.Parallax {}.toward(totem.Point { x: 64.0, y: 64.0 }, totem.PAD, totem.PAD)
+    assert p.offset(1.0) == (4.0, -4.0)
+    assert p.offset(-0.5) == (-2.0, 2.0)
+}
+
+@derive(Copy) enum Msg { None }
+
+/// Awkward data in every readout that takes a list.
+fn odd(mut v: ui.View<Msg>) {
+    let none: Vec<f64> = []
+    let bad: Vec<f64> = [std.f64.NAN, std.f64.INFINITY]
+    let one: Vec<f64> = [50.0]
+    let many: Vec<f64> = [(i % 101).to_f64() for i in 0..5000]
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.sparkline(mut v, "none", none, totem.Sparkline { extrema: true })
+        totem.sparkline(mut v, "bad", bad, totem.Sparkline { plot: .Stepped })
+        totem.sparkline(mut v, "one", one, totem.Sparkline { plot: .Bars })
+        totem.sparkline(mut v, "many", many, totem.Sparkline { plot: .Filled, extrema: true })
+        totem.sparkline(mut v, "flat", one, totem.Sparkline { min: 5.0, max: 5.0 })
+        totem.meter(mut v, "nan", std.f64.NAN, totem.Meter { peak: .Some(1000.0), threshold: .Some(-5.0) })
+        let no_targets: Vec<totem.Target> = []
+        totem.scope(mut v, "scope", no_targets, totem.Scope { angle: -720.0 })
+        let no_points: Vec<totem.Point> = []
+        totem.movement_trail(mut v, "trail", no_points, totem.MovementTrail {})
+        let still: Vec<totem.Point> = [totem.Point {}, totem.Point {}]
+        totem.movement_trail(mut v, "still", still, totem.MovementTrail {})
+        let no_tracks: Vec<totem.Track> = []
+        totem.event_lanes(mut v, "lanes", no_tracks, totem.Interval {}, totem.EventLanes { playhead: .Some(0.0) })
+        let no_items: Vec<totem.WheelItem> = []
+        totem.idea_wheel(mut v, "wheel", no_items, 3, totem.IdeaWheel {})
+        let no_runs: Vec<totem.Run> = []
+        totem.chat_output(mut v, "chat", no_runs, totem.ChatOutput { width: 4.0 })
+        totem.time(mut v, "time", .Remaining(std.f64.NAN), totem.Time {})
+        totem.panel(mut v, "panel", "P", false) { mut v => totem.chip(mut v, "chip", "A", "1", .Inverse) }
+    }
+}
+
+test "readouts survive empty, flat, huge and broken data" {
+    let w = ui.Scene.open<Msg>(512, 800.0, 3000.0)
+    let sh = ui.FakeShell {}
+    let unit: u8 = 0
+    let _ = w.step_with(unit, mut sh, ui.OutlineText {}) { _, mut v => odd(mut v) }
+    let root = ui.key("root")
+    // 144-point chip, two points of margin and two of frame on each side.
+    let p = w.rect_of(root.child("panel")) ?? ui.Rect.zero()
+    assert p.w == 152.0
+    assert p.h == 56.0
+}

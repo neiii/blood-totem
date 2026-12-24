@@ -1,0 +1,465 @@
+/// Readouts of level and state: markers, scales, meters, lamps and key legends.
+namespace totem
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Square, Tick, Dot, Diamond, Cross, Chevron, Plus, Rise, Outline, Bar, Peak, Cap }
+
+/// The ink a shape uses unless you pick one.
+@budget(max_heap_allocs: 0)
+pub fn Shape.tone(s: Shape) -> Tone {
+    match s {
+        .Square | .Cap => .Paper
+        .Tick | .Chevron | .Bar => .Blue
+        .Dot | .Rise => .Red
+        .Diamond | .Plus | .Peak => .Green
+        .Cross | .Outline => .Pink
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Shape.size(s: Shape) -> (f32, f32) {
+    match s {
+        .Square => (4.0, 4.0)
+        .Tick => (1.0, 6.0)
+        .Dot => (3.0, 3.0)
+        .Chevron | .Cap => (6.0, 10.0)
+        .Bar => (12.0, 6.0)
+        .Peak => (10.0, 6.0)
+        .Diamond | .Cross | .Plus | .Rise | .Outline => (10.0, 10.0)
+    }
+}
+
+/// Paints a shape centred on a pixel of the open surface.
+pub fn mark<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, shape: Shape, tone: Tone) {
+    let (w, h) = shape.size()
+    let x = std.f32.floor(cx - w / 2.0)
+    let y = std.f32.floor(cy - h / 2.0)
+    match shape {
+        .Square | .Tick | .Dot => px(mut v, x, y, w, h, tone)
+        .Diamond => sprite(mut v, x, y, totem.art.MARK_DIAMOND, tone)
+        .Cross => sprite(mut v, x, y, totem.art.MARK_CROSS, tone)
+        .Chevron => sprite(mut v, x, y, totem.art.MARK_CHEVRON, tone)
+        .Plus => sprite(mut v, x, y, totem.art.MARK_PLUS, tone)
+        .Rise => sprite(mut v, x, y, totem.art.MARK_RISE, tone)
+        .Outline => sprite(mut v, x, y, totem.art.MARK_OUTLINE, tone)
+        .Bar => sprite(mut v, x, y, totem.art.MARK_BAR, tone)
+        .Peak => sprite(mut v, x, y, totem.art.MARK_PEAK, tone)
+        .Cap => sprite(mut v, x, y, totem.art.MARK_CAP, tone)
+    }
+}
+
+pub fn marker<Msg>(mut v: ui.View<Msg>, key: str, shape: Shape, tone: Tone) {
+    let (w, h) = shape.size()
+    surface(mut v, key, w, h) { mut v => mark(mut v, std.f32.ceil(w / 2.0), std.f32.ceil(h / 2.0), shape, tone) }
+    v.decorative()
+}
+
+/// What a target on a scope is.
+@derive(Copy, Eq, Show)
+pub enum BlipKind { Tick, Chevron, Cross, Plus, Dot, Diamond }
+
+@budget(max_heap_allocs: 0)
+pub fn BlipKind.tone(k: BlipKind) -> Tone {
+    match k { .Tick => .Blue, .Chevron | .Cross => .Pink, .Plus | .Diamond => .Green, .Dot => .Red }
+}
+
+priv fn blip_at<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, kind: BlipKind, tone: Tone) {
+    match kind {
+        .Tick => px(mut v, cx, cy - 3.0, 1.0, 7.0, tone)
+        .Chevron => px(mut v, cx - 4.0, cy - 3.0, 8.0, 6.0, tone)
+        .Cross => mark(mut v, cx, cy, .Cross, tone)
+        .Plus => mark(mut v, cx, cy, .Plus, tone)
+        .Dot => mark(mut v, cx, cy, .Dot, tone)
+        .Diamond => mark(mut v, cx, cy, .Diamond, tone)
+    }
+}
+
+pub fn blip<Msg>(mut v: ui.View<Msg>, key: str, kind: BlipKind, tone: Tone) {
+    surface(mut v, key, 10.0, 10.0) { mut v => blip_at(mut v, 5.0, 5.0, kind, tone) }
+    v.decorative()
+}
+
+pub struct Scale {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub axis: Axis = .Horizontal
+    /// Ascending values to mark, instead of the quarters.
+    pub ticks: Option<[f64]> = .None
+    pub limits: bool = true
+    pub labels: bool = true
+    /// Half-height ticks between the marked values.
+    pub divisions: bool = false
+    pub format: Format = .Plain
+    /// Written after the last number, as in `60s`.
+    pub unit: str = ""
+}
+
+/// A ruler that lines up with a fader or meter of the same axis.
+pub fn scale<Msg>(mut v: ui.View<Msg>, key: str, opts: Scale) {
+    let r = Range { min: opts.min, max: opts.max }
+    let quarter = r.span() / 4.0
+    let values: Vec<f64> = if opts.ticks is .Some(ticks) {
+        [x for x in ticks if x >= r.min && x <= r.max]
+    } else {
+        [r.min, r.min + quarter, r.min + 2.0 * quarter, r.min + 3.0 * quarter, r.max]
+    }
+    let numbers = opts.limits || opts.labels
+    let vertical = opts.axis == .Vertical
+    let widest: f32 = 24.0
+    for x in values { widest = std.num.max<f32>(widest, width_of(opts.format.text(x))) }
+    let (w, h): (f32, f32) = if vertical {
+        (if numbers { 9.0 + widest } else { 6.0 }, TRACK)
+    } else {
+        (TRACK, if numbers { 23.0 } else { 6.0 })
+    }
+    surface(mut v, key, w, h) { mut v =>
+        if vertical { px(mut v, 4.0, 0.0, 2.0, TRACK, .Muted) } else { px(mut v, 0.0, 4.0, TRACK, 2.0, .Muted) }
+        let before: f32 = 0.0
+        for i in 0..values.len() {
+            let x = values[i]
+            let pos = r.pixel(x, TRACK)
+            tick_at(mut v, pos, 0.0, 4.0, vertical)
+            if opts.divisions && i > 0 {
+                let mid = (before + pos) / 2.0
+                tick_at(mut v, if mid < 90.0 { std.f32.floor(mid) } else { std.f32.ceil(mid) }, 2.0, 2.0, vertical)
+            }
+            before = pos
+            let limit = x == r.min || x == r.max
+            if if limit { opts.limits } else { opts.labels } {
+                let text = opts.format.text(x)
+                if x == r.max { text.push(opts.unit) }
+                let tw = width_of(text)
+                let tone: Tone = if pos == 90.0 { .Blue } else { .Muted }
+                if vertical {
+                    let up = std.num.clamp<f32>(pos - 6.0, 0.0, 168.0)
+                    ink(mut v, 9.0, 168.0 - up, text, tone)
+                } else {
+                    let left = if x == r.min { 0.0 } else if x == r.max { TRACK + 1.0 - tw } else { pos + 1.0 - tw / 2.0 }
+                    ink(mut v, left, 10.0, text, tone)
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn tick_at<Msg>(mut v: ui.View<Msg>, pos: f32, from: f32, length: f32, vertical: bool) {
+    if vertical { px(mut v, from, 180.0 - pos, length, 1.0, .Muted) } else { px(mut v, pos, from, 1.0, length, .Muted) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Meter {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub axis: Axis = .Horizontal
+    pub segmented: bool = false
+    /// Held maximum, marked beside the bar.
+    pub peak: Option<f64> = .None
+    /// Limit, drawn as a red line across the bar.
+    pub threshold: Option<f64> = .None
+    pub scale: bool = true
+}
+
+/// A level. The bar is dithered so it reads as light, not as a control.
+pub fn meter<Msg>(mut v: ui.View<Msg>, key: str, level: f64, opts: Meter) {
+    if opts.axis == .Vertical {
+        line(mut v, key, 2.0) { mut v => meter_parts(mut v, level, opts) }
+    } else {
+        column(mut v, key, 2.0) { mut v => meter_parts(mut v, level, opts) }
+    }
+}
+
+priv fn meter_parts<Msg>(mut v: ui.View<Msg>, level: f64, opts: Meter) {
+    let r = Range { min: opts.min, max: opts.max }
+    let vertical = opts.axis == .Vertical
+    if opts.peak is .Some(peak) {
+        let pos = r.pixel(peak, TRACK)
+        let (w, h): (f32, f32) = if vertical { (6.0, TRACK) } else { (TRACK, 6.0) }
+        surface(mut v, "peak", w, h) { mut v =>
+            for q in totem.art.MARK_PEAK {
+                let (x, y) = (q[0].to_f32(), q[1].to_f32())
+                let (qw, qh) = (q[2].to_f32(), q[3].to_f32())
+                if vertical {
+                    let top = std.num.clamp<f32>(175.0 - pos, 0.0, 171.0)
+                    px(mut v, 6.0 - y - qh, top + x, qh, qw, .Green)
+                } else {
+                    let left = std.num.clamp<f32>(pos - 5.0, 0.0, 171.0)
+                    px(mut v, left + 10.0 - x - qw, 6.0 - y - qh, qw, qh, .Green)
+                }
+            }
+        }
+        v.decorative()
+    }
+    let lit = std.f64.round(TRACK.to_f64() * r.fraction(level)).to_f32()
+    let (w, h): (f32, f32) = if vertical { (10.0, TRACK) } else { (TRACK, 10.0) }
+    surface(mut v, "rail", w, h) { mut v =>
+        let cells: u64 = if opts.segmented { 20 } else { 1 }
+        for i in 0..cells {
+            let (from, length) = segment(i, opts.segmented)
+            if vertical { px(mut v, 0.0, TRACK - from - length, 10.0, length, .Line) } else { px(mut v, from, 0.0, length, 10.0, .Line) }
+        }
+        screen(mut v, "lit", w, h) { mut c =>
+            for i in 0..cells {
+                let (from, length) = segment(i, opts.segmented)
+                let on = std.num.clamp<f32>(lit - from, 0.0, length)
+                if vertical {
+                    let top = TRACK - from - on
+                    dither(mut c, 0.0, top, 10.0, on, 1.0, top.to_u64() % 2, .Blue)
+                } else {
+                    dither(mut c, from, 0.0, on, 10.0, 1.0, from.to_u64() % 2, .Blue)
+                }
+            }
+        }
+        surface(mut v, "limit", w, h) { mut v =>
+            if opts.threshold is .Some(limit) {
+                let pos = std.num.min<f32>(179.0, r.pixel(limit, TRACK))
+                if vertical { px(mut v, 0.0, 179.0 - pos, 10.0, 2.0, .Red) } else { px(mut v, pos, 0.0, 2.0, 10.0, .Red) }
+            }
+            speak(mut v, "Level ${Format.Plain.text(level)}")
+        }
+    }
+    if opts.scale {
+        scale(mut v, "scale", Scale { min: opts.min, max: opts.max, axis: opts.axis, labels: false })
+    }
+}
+
+/// Start and length of one stretch of a meter bar.
+@budget(max_heap_allocs: 0)
+priv fn segment(i: u64, segmented: bool) -> (f32, f32) {
+    if !segmented { return (0.0, TRACK) }
+    (i.to_f32() * 9.0, if i == 19 { 10.0 } else { 8.0 })
+}
+
+@derive(Copy, Eq, Show)
+pub enum Lamp { On, Off, Selected, Pending }
+
+@budget(max_heap_allocs: 0)
+priv fn Lamp.look(l: Lamp) -> (str, Tone) {
+    match l {
+        .On => ("ON", .Green)
+        .Off => ("OFF", .Muted)
+        .Selected => ("SELECTED", .Blue)
+        .Pending => ("PENDING", .Pink)
+    }
+}
+
+priv fn lamp_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, state: Lamp) {
+    match state {
+        .On => sprite(mut v, x, y, totem.art.LAMP_ON, .Green)
+        .Off => sprite(mut v, x, y, totem.art.LAMP_OFF, .Muted)
+        .Selected => sprite(mut v, x, y, totem.art.LAMP_SELECTED, .Blue)
+        .Pending => sprite(mut v, x, y, totem.art.LAMP_PENDING, .Pink)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct StateLamp { pub word: bool = true, pub elapsed: Option<f64> = .None }
+
+/// On, off, selected or pending, and for how long.
+pub fn state_lamp<Msg>(mut v: ui.View<Msg>, key: str, state: Lamp, opts: StateLamp) {
+    let (word, tone) = state.look()
+    let bits: Vec<Bit> = [.Lamp(state)]
+    if opts.word {
+        bits.push(.Gap(6.0))
+        push_text(mut bits, word, tone)
+    }
+    if opts.elapsed is .Some(s) {
+        bits.push(.Gap(6.0))
+        push_time(mut bits, .Elapsed(s), Time {})
+    }
+    strip(mut v, key, bits)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Activity { Live, Held, Offline }
+
+/// The activity strip: is anything coming in?
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, state: Activity, word: bool) {
+    let (name, tone, strip_tone): (str, Tone, Tone) = match state {
+        .Live => ("LIVE", .Red, .Line)
+        .Held => ("HOLD", .Pink, .Muted)
+        .Offline => ("IDLE", .Muted, .Line)
+    }
+    surface(mut v, key, if word { 132.0 } else { 96.0 }, 15.0) { mut v =>
+        if word { ink(mut v, 100.0, 1.0, name, tone) }
+        screen(mut v, "strip", 96.0, 13.0) { mut c => dither(mut c, 0.0, 1.0, 96.0, 12.0, 2.0, 1, strip_tone) }
+        speak(mut v, name)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Delta { pub stacked: bool = false, pub current: bool = false, pub format: Format = .Plain }
+
+/// How far a reading has moved from its baseline.
+pub fn delta<Msg>(mut v: ui.View<Msg>, key: str, baseline: f64, current: f64, opts: Delta) {
+    let change: Vec<Bit> = []
+    let diff = tidy(current - baseline)
+    let text = opts.format.text(diff)
+    push_text(mut change, "(", .Muted)
+    change.push(.Value { text: if diff > 0.0 { "+$text" } else { move text }, treatment: .Accent })
+    push_text(mut change, ")", .Muted)
+
+    let bits: Vec<Bit> = [.Value { text: opts.format.text(baseline), treatment: .Plain }]
+    if opts.current {
+        bits.push(.Gap(4.0))
+        bits.push(.Arrow)
+        bits.push(.Gap(4.0))
+        bits.push(.Value { text: opts.format.text(current), treatment: .Plain })
+    }
+    if opts.stacked {
+        column(mut v, key, 0.0) { mut v =>
+            strip(mut v, "from", bits)
+            strip(mut v, "change", change)
+        }
+    } else {
+        bits.push(.Gap(4.0))
+        for b in move change { bits.push(move b) }
+        strip(mut v, key, bits)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Counter { pub stacked: bool = false, pub remaining: bool = false, pub format: Format = .Plain }
+
+/// Progress through a known total.
+pub fn counter<Msg>(mut v: ui.View<Msg>, key: str, current: f64, total: f64, opts: Counter) {
+    let now = opts.format.text(current)
+    let all = opts.format.text(total)
+    let left: Vec<Bit> = [.Value { text: opts.format.text(total - current), treatment: .Plain }, .Gap(4.0)]
+    push_text(mut left, "REMAINING", .Muted)
+    if opts.stacked {
+        column(mut v, key, 0.0) { mut v =>
+            let room = std.num.max<f32>(0.0, width_of(all) - width_of(now))
+            strip(mut v, "current", [.Gap(CELL + 2.0 + room), .Value { text: now.clone(), treatment: .Plain }])
+            strip(mut v, "total", [.Text { text: "/", tone: .Muted }, .Gap(2.0), .Value { text: all.clone(), treatment: .Plain }])
+            if opts.remaining { strip(mut v, "remaining", left) }
+        }
+        return
+    }
+    let bits: Vec<Bit> = [.Value { text: move now, treatment: .Plain }, .Gap(2.0)]
+    push_text(mut bits, "/", .Muted)
+    bits.push(.Gap(2.0))
+    bits.push(.Value { text: move all, treatment: .Plain })
+    if opts.remaining {
+        bits.push(.Gap(12.0))
+        for b in move left { bits.push(move b) }
+    }
+    strip(mut v, key, bits)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Input { Key, Chord, Gamepad, Midi }
+
+/// The physical control a Signal answers to.
+pub struct Binding {
+    pub input: Input = .Key
+    pub keys: Vec<str> = []
+    pub face: Face = .Blue
+    pub channel: str = ""
+    pub action: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn keycap_width(text: str) -> f32 { width_of(text) + 14.0 }
+
+/// Paints a 22-point keycap and returns its width.
+priv fn keycap<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) -> f32 {
+    let w = keycap_width(text)
+    px(mut v, x, y, w, 22.0, tone)
+    ink(mut v, x + 7.0, y + 5.0, text, .Ink)
+    w
+}
+
+pub fn Binding.width(b: Binding) -> f32 {
+    let w: f32 = 0.0
+    if b.channel.len() > 0 { w += width_of(b.channel) + 4.0 }
+    if b.action.len() > 0 { w += width_of(b.action) + 4.0 }
+    match b.input {
+        .Gamepad => w + 22.0
+        .Midi => w + keycap_width(std.text.join(b.keys, " "))
+        .Key | .Chord => {
+            for i in 0..b.keys.len() {
+                if i > 0 { w += if b.input == .Chord { CELL + 8.0 } else { 4.0 } }
+                w += keycap_width(b.keys[i])
+            }
+            w
+        }
+    }
+}
+
+/// Paints a binding on the open surface.
+priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding) {
+    let at = x
+    let tone = b.face.tone()
+    if b.channel.len() > 0 {
+        ink(mut v, at, y + 5.0, b.channel, .Muted)
+        at += width_of(b.channel) + 4.0
+    }
+    match b.input {
+        .Gamepad => {
+            face_symbol(mut v, at, y, b.face)
+            at += 22.0
+        }
+        .Midi => { at += keycap(mut v, at, y, std.text.join(b.keys, " "), tone) }
+        .Key | .Chord => {
+            for i in 0..b.keys.len() {
+                if i > 0 {
+                    at += 4.0
+                    if b.input == .Chord {
+                        ink(mut v, at, y + 5.0, "+", .Muted)
+                        at += CELL + 4.0
+                    }
+                }
+                let last = i + 1 == b.keys.len()
+                at += keycap(mut v, at, y, b.keys[i], if b.input == .Chord && !last { .Paper } else { tone })
+            }
+        }
+    }
+    if b.action.len() > 0 { ink(mut v, at + 4.0, y + 5.0, b.action, .Paper) }
+}
+
+priv fn face_symbol<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, face: Face) {
+    px(mut v, x, y, 22.0, 22.0, face.tone())
+    match face {
+        .Blue => sprite(mut v, x, y, totem.art.FACE_CROSS_INK, .Ink)
+        .Green => sprite(mut v, x, y, totem.art.FACE_TRIANGLE_INK, .Ink)
+        .Red => sprite(mut v, x, y, totem.art.FACE_CIRCLE_INK, .Ink)
+        .Pink => sprite(mut v, x, y, totem.art.FACE_SQUARE_INK, .Ink)
+    }
+}
+
+pub fn binding<Msg>(mut v: ui.View<Msg>, key: str, opts: Binding) {
+    surface(mut v, key, opts.width(), 22.0) { mut v =>
+        binding_at(mut v, 0.0, 0.0, opts)
+        speak(mut v, "${opts.channel} ${std.text.join(opts.keys, " ")} ${opts.action}")
+    }
+}
+
+@derive(Eq, Show)
+pub struct FaceKey { pub key: str, pub action: str = "", pub face: Face = .Blue }
+
+/// A row of keycaps. `legend` spells out what each one does underneath.
+pub fn face_keys<Msg>(mut v: ui.View<Msg>, key: str, keys: [FaceKey], title: str, legend: bool) {
+    let caps: f32 = 0.0
+    let spelled: str = ""
+    for k in keys {
+        caps += keycap_width(k.key)
+        if spelled.len() > 0 { spelled.push(" · ") }
+        spelled.push("${k.key} ${k.action}")
+    }
+    let titled = legend && title.len() > 0
+    let left: f32 = if titled { width_of(title) + 8.0 } else { 0.0 }
+    let lines = if legend { wrap_lines(spelled, 34) } else { [] }
+    let w = if legend { std.num.max<f32>(274.0, left + caps) } else { caps }
+    let h: f32 = if legend { 28.0 + lines.len().to_f32() * 15.0 } else { 22.0 }
+    surface(mut v, key, w, h) { mut v =>
+        if titled {
+            px(mut v, 0.0, 4.0, left - 4.0, 14.0, .Paper)
+            ink(mut v, 2.0, 4.0, title, .Ink)
+        }
+        let x = left
+        for k in keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone()) }
+        for i in 0..lines.len() { ink(mut v, 0.0, 29.0 + i.to_f32() * 15.0, lines[i], .Muted) }
+        speak(mut v, spelled)
+    }
+}

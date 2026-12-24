@@ -1,0 +1,360 @@
+/// Every Signal driven by pointer and keyboard input, without a window.
+namespace totem.signals_tests
+
+@derive(Eq)
+enum Msg {
+    Fade(totem.Edit<f64>)
+    Rise(totem.Edit<f64>)
+    Turn(totem.Edit<f64>)
+    Seek(totem.Edit<f64>)
+    Span(totem.Edit<totem.Interval>)
+    Pan(totem.Edit<totem.Point>)
+    Step(f64)
+    Pick(u64)
+    Flip
+    Choose
+    Press
+    Never
+    Strike(totem.Strike)
+    Deck(totem.Command)
+    Say(totem.Draft)
+}
+
+struct State {
+    fade: totem.Setting<f64> = totem.Setting.at(50.0)
+    rise: totem.Setting<f64> = totem.Setting.at(50.0)
+    turn: totem.Setting<f64> = totem.Setting.at(0.5)
+    seek: totem.Setting<f64> = totem.Setting.at(30.0)
+    span: totem.Setting<totem.Interval> = totem.Setting.at(totem.Interval { start: 20.0, end: 60.0 })
+    pan: totem.Setting<totem.Point> = totem.Setting.at(totem.Point {})
+    step: f64 = 15.0
+    pick: u64 = 0
+    on: bool = false
+    chosen: bool = false
+    presses: u64 = 0
+    never: u64 = 0
+    commits: u64 = 0
+    strikes: Vec<totem.Strike> = []
+    deck: Vec<totem.Command> = []
+    text: str = ""
+    sent: str = ""
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 10.0 }) { mut v =>
+        totem.fader(mut v, "fade", "FADE", s.fade, totem.Fader {}) { e => .Fade(e) }
+        totem.fader(mut v, "rise", "RISE", s.rise, totem.Fader { axis: .Vertical }) { e => .Rise(e) }
+        totem.encoder(mut v, "turn", "TURN", s.turn, totem.Encoder { max: 1.0, step: 0.01 }) { e => .Turn(e) }
+        totem.scrubber(mut v, "seek", "SEEK", s.seek, 60.0, totem.Scrubber {}) { e => .Seek(e) }
+        totem.range_selector(mut v, "span", "SPAN", s.span, totem.RangeSelector { min_span: 10.0 }) { e => .Span(e) }
+        totem.xy_pad(mut v, "pan", "PAN", s.pan, totem.XYPad {}) { e => .Pan(e) }
+        totem.stepper(mut v, "step", "STEP", s.step, totem.Stepper { max: 16.0 }) { x => .Step(x) }
+        let choices: Vec<totem.Choice> = [
+            totem.Choice { name: "ONE" }, totem.Choice { name: "TWO", disabled: true }, totem.Choice { name: "THREE" }
+        ]
+        totem.selector(mut v, "pick", "PICK", choices, s.pick, totem.Selector {}) { i => .Pick(i) }
+        totem.switch(mut v, "flip", "FLIP", s.on, totem.Switch {}, .Flip)
+        totem.option_row(mut v, "choose", "CHOOSE", s.chosen, totem.OptionRow {}, .Choose)
+        totem.button(mut v, "press", "PRESS", totem.Button {}, .Press)
+        totem.button(mut v, "never", "NEVER", totem.Button { disabled: true }, .Never)
+        totem.trigger_pad(mut v, "pad", "HIT", totem.TriggerPad {}) { k => .Strike(k) }
+        totem.transport(mut v, "deck", .Paused, 0.0, 60.0, totem.Transport {}) { c => .Deck(c) }
+        totem.text_input(mut v, "say", "SAY", s.text, totem.TextInput {}) { move d => .Say(move d) }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Fade(e) => { if s.fade.apply(e) { s.commits += 1 } }
+        .Rise(e) => { let _ = s.rise.apply(e) }
+        .Turn(e) => { let _ = s.turn.apply(e) }
+        .Seek(e) => { let _ = s.seek.apply(e) }
+        .Span(e) => { let _ = s.span.apply(e) }
+        .Pan(e) => { let _ = s.pan.apply(e) }
+        .Step(x) => s.step = x
+        .Pick(i) => s.pick = i
+        .Flip => s.on = !s.on
+        .Choose => s.chosen = !s.chosen
+        .Press => s.presses += 1
+        .Never => s.never += 1
+        .Strike(k) => s.strikes.push(k)
+        .Deck(c) => s.deck.push(c)
+        .Say(d) => { if d.submitted { s.sent = d.text.clone(); s.text = "" } else { s.text = d.text.clone() } }
+    }
+    move cmds
+}
+
+fn open(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(512, 600.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// The rectangle of a control's art, by its key.
+fn area(w: ui.Scene<Msg>, name: str) -> ui.Rect {
+    let base = ui.key("root").child(name)
+    let id = match name {
+        "rise" | "fade" => base.child("group").child("rail").child("control")
+        "seek" | "span" => base.child("group").child("control")
+        "press" | "never" | "flip" | "pad" => base.child("row").child("control")
+        "say" => base.child("field")
+        _ => base.child("control")
+    }
+    w.rect_of(id) ?? ui.Rect.zero()
+}
+
+fn drag(mut w: ui.Scene<Msg>, mut s: State, from: (f32, f32), to: (f32, f32)) {
+    send(mut w, mut s, .Down { x: from.0, y: from.1 })
+    send(mut w, mut s, .Move { x: to.0, y: to.1 })
+}
+
+fn focus(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) { send(mut w, mut s, .Focus { id }) }
+
+test "a fader follows the pointer and commits once on release" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "fade")
+    assert r.w == 181.0 && r.h == 20.0
+    drag(mut w, mut s, (r.x + 90.5, r.y + 10.0), (r.x + 144.5, r.y + 10.0))
+    assert s.fade.value == 80.0 && s.fade.is_active() && s.commits == 0
+    send(mut w, mut s, .Move { x: r.x + 900.0, y: r.y - 50.0 })
+    assert s.fade.value == 100.0
+    send(mut w, mut s, .Up { x: r.x + 900.0, y: r.y - 50.0 })
+    assert s.fade.value == 100.0 && !s.fade.is_active() && s.commits == 1
+}
+
+test "a cancelled drag puts the fader back" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "fade")
+    drag(mut w, mut s, (r.x + 90.5, r.y + 10.0), (r.x + 20.0, r.y + 10.0))
+    assert s.fade.value < 20.0
+    send(mut w, mut s, .Cancel)
+    assert s.fade.value == 50.0 && !s.fade.is_active() && s.commits == 0
+}
+
+test "a vertical fader rises upward" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "rise")
+    drag(mut w, mut s, (r.x + 10.0, r.y + 90.5), (r.x + 10.0, r.y + 0.5))
+    assert s.rise.value == 100.0
+    send(mut w, mut s, .Move { x: r.x + 10.0, y: r.y + 180.5 })
+    assert s.rise.value == 0.0
+}
+
+test "slider keys step, page and jump" {
+    let s = State {}
+    let w = open(s)
+    focus(mut w, mut s, ui.key("root").child("fade").child("group").child("rail").child("control").child("action"))
+    send(mut w, mut s, .Key { key: .Right })
+    assert s.fade.value == 51.0
+    send(mut w, mut s, .Key { key: .Down })
+    assert s.fade.value == 50.0
+    send(mut w, mut s, .Key { key: .PageUp })
+    assert s.fade.value == 60.0
+    send(mut w, mut s, .Key { key: .End })
+    assert s.fade.value == 100.0
+    send(mut w, mut s, .Key { key: .Right })
+    assert s.fade.value == 100.0
+    send(mut w, mut s, .Key { key: .Home })
+    assert s.fade.value == 0.0
+}
+
+test "an encoder turns by travel from where the drag began" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "turn")
+    let (x, y) = (r.x + 28.0, r.y + 28.0)
+    drag(mut w, mut s, (x, y), (x + 40.0, y))
+    assert s.turn.value == 0.6
+    // Up counts the same way as right.
+    send(mut w, mut s, .Move { x, y: y - 80.0 })
+    assert s.turn.value == 0.7
+    send(mut w, mut s, .Move { x: x - 4000.0, y })
+    assert s.turn.value == 0.0
+    send(mut w, mut s, .Move { x: x + 8.0, y })
+    send(mut w, mut s, .Up { x: x + 8.0, y })
+    assert s.turn.value == 0.52
+}
+
+test "a scrubber seeks in seconds" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "seek")
+    drag(mut w, mut s, (r.x + 90.5, r.y + 10.0), (r.x + 45.5, r.y + 10.0))
+    assert s.seek.value == 15.0
+}
+
+test "range handles move alone and stay apart" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "span")
+    let y = r.y + 10.0
+    // The left handle stops ten short of the right one, wherever the pointer goes.
+    drag(mut w, mut s, (r.x + 36.5, y), (r.x + 170.0, y))
+    assert s.span.value == totem.Interval { start: 50.0, end: 60.0 }
+    send(mut w, mut s, .Up { x: r.x + 170.0, y })
+    drag(mut w, mut s, (r.x + 108.5, y), (r.x + 144.5, y))
+    assert s.span.value == totem.Interval { start: 50.0, end: 80.0 }
+    send(mut w, mut s, .Move { x: r.x, y })
+    assert s.span.value == totem.Interval { start: 50.0, end: 60.0 }
+}
+
+test "range handles that meet at an end can be pulled apart" {
+    let s = State {}
+    s.span.value = totem.Interval { start: 90.0, end: 100.0 }
+    let w = open(s)
+    let r = area(w, "span")
+    drag(mut w, mut s, (r.x + 160.0, r.y + 10.0), (r.x + 36.5, r.y + 10.0))
+    assert s.span.value == totem.Interval { start: 20.0, end: 100.0 }
+}
+
+test "a pad sets both axes, with positive Y up" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "pan")
+    drag(mut w, mut s, (r.x + 64.0, r.y + 64.0), (r.x + 96.0, r.y + 32.0))
+    assert s.pan.value == totem.Point { x: 32.0, y: 32.0 }
+    send(mut w, mut s, .Up { x: r.x + 96.0, y: r.y + 32.0 })
+    focus(mut w, mut s, ui.key("root").child("pan").child("control").child("action"))
+    send(mut w, mut s, .Key { key: .Down })
+    send(mut w, mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+    assert s.pan.value == totem.Point { x: 22.0, y: 31.0 }
+}
+
+test "a stepper stops at its limit" {
+    let s = State {}
+    let w = open(s)
+    let more = ui.key("root").child("step").child("control").child("more").child("action")
+    send(mut w, mut s, .Activate { id: more })
+    assert s.step == 16.0
+    send(mut w, mut s, .Activate { id: more })
+    assert s.step == 16.0
+}
+
+test "arrow keys skip disabled choices and wrap" {
+    let s = State {}
+    let w = open(s)
+    focus(mut w, mut s, ui.key("root").child("pick").child("options").index(0).child("option0").child("action"))
+    send(mut w, mut s, .Key { key: .Right })
+    assert s.pick == 2
+    send(mut w, mut s, .Key { key: .Right })
+    assert s.pick == 0
+    send(mut w, mut s, .Key { key: .Left })
+    assert s.pick == 2
+}
+
+test "clicks reach buttons, switches and rows, and disabled ones stay silent" {
+    let s = State {}
+    let w = open(s)
+    for name in ["press", "never", "flip", "choose"] {
+        let r = area(w, name)
+        assert r.w > 0.0
+        send(mut w, mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+        send(mut w, mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    }
+    assert s.presses == 1 && s.on && s.chosen && s.never == 0
+}
+
+test "a trigger pad reports the hit, then the release" {
+    let s = State {}
+    let w = open(s)
+    let r = area(w, "pad")
+    send(mut w, mut s, .Down { x: r.x + 30.0, y: r.y + 30.0 })
+    assert s.strikes == [totem.Strike.Hit]
+    send(mut w, mut s, .Up { x: r.x + 30.0, y: r.y + 30.0 })
+    assert s.strikes == [totem.Strike.Hit, totem.Strike.Release]
+    send(mut w, mut s, .Activate { id: ui.key("root").child("pad").child("row").child("control").child("action") })
+    assert s.strikes.len() == 3 && s.strikes[2] == .Tap
+}
+
+test "transport keys send their commands" {
+    let s = State {}
+    let w = open(s)
+    let keys = ui.key("root").child("deck").child("keys")
+    for k in ["back", "play", "stop", "forward"] { send(mut w, mut s, .Activate { id: keys.child(k).child("action") }) }
+    assert s.deck == [totem.Command.Back, totem.Command.Play, totem.Command.Stop, totem.Command.Forward]
+}
+
+test "text input reports typing, then submits on Enter" {
+    let s = State {}
+    let w = open(s)
+    focus(mut w, mut s, ui.key("root").child("say").child("field").child("input"))
+    send(mut w, mut s, .Commit { text: "hold short" })
+    assert s.text == "hold short" && s.sent == ""
+    send(mut w, mut s, .Key { key: .Enter })
+    assert s.sent == "hold short" && s.text == ""
+}
+
+/// Several inputs before the next redraw, as when keys repeat faster than frames.
+fn burst(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id, inputs: [ui.Input]) {
+    focus(mut w, mut s, id)
+    for ev in inputs { w.input_with(mut s, ev, draw, on) }
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn right() -> ui.Input { .Key { key: .Right } }
+
+test "keys that arrive within one frame all count" {
+    let s = State {}
+    let w = open(s)
+    let root = ui.key("root")
+    burst(mut w, mut s, root.child("fade").child("group").child("rail").child("control").child("action"), [right(), right(), right()])
+    assert s.fade.value == 53.0
+    burst(mut w, mut s, root.child("turn").child("control").child("action"), [right(), right()])
+    assert s.turn.value == 0.52
+    burst(mut w, mut s, root.child("span").child("group").child("control").child("halves").child("start").child("action"), [right(), right()])
+    assert s.span.value == totem.Interval { start: 22.0, end: 60.0 }
+    burst(mut w, mut s, root.child("pan").child("control").child("action"), [right(), .Key { key: .Up, mods: ui.Mods { shift: true } }, right()])
+    assert s.pan.value == totem.Point { x: 2.0, y: 10.0 }
+    burst(mut w, mut s, root.child("pick").child("options").index(0).child("option0").child("action"), [right(), right(), right()])
+    assert s.pick == 2
+    burst(mut w, mut s, root.child("say").child("field").child("input"), [.Commit { text: "go" }, .Key { key: .Enter }])
+    assert s.sent == "go" && s.text == ""
+}
+
+test "slider keys leave shortcuts with modifiers alone" {
+    let s = State {}
+    let w = open(s)
+    focus(mut w, mut s, ui.key("root").child("fade").child("group").child("rail").child("control").child("action"))
+    send(mut w, mut s, .Key { key: .Right, mods: ui.Mods { ctrl: true } })
+    assert s.fade.value == 50.0
+}
+
+test "keyboard focus is drawn, and pointer focus is not" {
+    let s = State {}
+    let w = open(s)
+    let root = ui.key("root")
+    for id in [
+        root.child("fade").child("group").child("rail").child("control").child("action")
+        root.child("span").child("group").child("control").child("halves").child("end").child("action")
+        root.child("press").child("row").child("control").child("action")
+        root.child("deck").child("keys").child("play").child("action")
+    ] {
+        focus(mut w, mut s, id)
+        assert w.slab.shown.focus_anchor != ui.NO_NODE
+    }
+    let r = area(w, "press")
+    send(mut w, mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    send(mut w, mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    assert w.slab.shown.focus_anchor == ui.NO_NODE
+}
+
+test "the encoder's face has no gap where the original drew its needle" {
+    let covered: u64 = 0
+    for q in totem.art.ROTOR_PANEL { covered += q[2].to_u64() * q[3].to_u64() }
+    for q in totem.art.ROTOR_MUTED { covered += q[2].to_u64() * q[3].to_u64() }
+    // How far each pair of rows starts from the left of the 44-pixel dial, top half.
+    let dial: u64 = 0
+    for inset in [14u64, 10, 6, 6, 4, 2, 2, 0, 0, 0, 0] { dial += 4 * (44 - 2 * inset) }
+    assert covered == dial
+}

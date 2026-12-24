@@ -1,0 +1,120 @@
+/// Written output from a model, with its highlights.
+namespace totem
+
+@derive(Eq, Show)
+pub struct Run { pub text: str, pub highlight: Option<Face> = .None }
+
+@derive(Copy, Eq, Show)
+pub enum Highlight { Marker, Ink, Off }
+
+@derive(Eq, Show)
+pub struct ChatOutput {
+    pub highlight: Highlight = .Marker
+    /// 11-point text instead of 22.
+    pub compact: bool = false
+    /// Outer width. 0 uses 768 points, or 392 when compact.
+    pub width: f32 = 0.0
+    pub header: str = ""
+    /// Seconds spent answering.
+    pub time: Option<f64> = .None
+    pub streaming: bool = false
+}
+
+@derive(Eq, Show)
+struct Piece { text: str, face: Option<Face>, col: u64, row: u64 }
+
+/// Places runs on a grid `cols` wide, breaking at spaces and newlines.
+fn flow_runs(runs: [Run], cols: u64) -> (Vec<Piece>, u64) {
+    let out: Vec<Piece> = []
+    let col: u64 = 0
+    let row: u64 = 0
+    let width = std.num.max<u64>(cols, 1)
+    for run in runs {
+        let paragraphs = run.text.split("\n")
+        for p in 0..paragraphs.len() {
+            if p > 0 { row += 1; col = 0 }
+            let words = paragraphs[p].split(" ")
+            for w in 0..words.len() {
+                if w > 0 {
+                    if col > 0 && col < width { out.push(Piece { text: " ", face: run.highlight, col, row }); col += 1 }
+                }
+                let need = std.text.str_width(words[w])
+                if col > 0 && col + need > width && need <= width { row += 1; col = 0 }
+                let at: u64 = 0
+                let word: str = words[w].clone()
+                while at < word.len() {
+                    // A word longer than the line breaks wherever the line ends.
+                    if col >= width { row += 1; col = 0 }
+                    let end = at
+                    let used: u64 = 0
+                    while end < word.len() {
+                        let next = std.text.next_grapheme(word, end)
+                        let gw = std.text.grapheme_width(word[end..next])
+                        if used > 0 && col + used + gw > width { break }
+                        used += gw
+                        end = next
+                    }
+                    out.push(Piece { text: word[at..end].clone(), face: run.highlight, col, row })
+                    col += used
+                    at = end
+                }
+            }
+        }
+    }
+    (move out, row + 1)
+}
+
+pub fn chat_output<Msg>(mut v: ui.View<Msg>, key: str, runs: [Run], opts: ChatOutput) {
+    let compact = opts.compact
+    let pad: f32 = if compact { 12.0 } else { 16.0 }
+    let gap: f32 = if compact { 8.0 } else { 16.0 }
+    let w = if opts.width > 0.0 { opts.width } else if compact { 392.0 } else { 768.0 }
+    let inner = std.num.max<f32>(w - 2.0 * pad, 14.0)
+    let (size, cell_w, line_h, block_h): (f32, f32, f32, f32) = if compact { (11.0, 7.0, 18.0, 13.0) } else { (22.0, 14.0, 34.0, 26.0) }
+    let (pieces, rows) = flow_runs(runs, (inner / cell_w).to_u64())
+    v.col(key, ui.Box { w: .Fixed(w), gap, pad: ui.Insets.all(pad) }) { mut v =>
+        if opts.header.len() > 0 || opts.time.is_some() {
+            surface(mut v, "header", inner, 15.0) { mut v =>
+                let left: f32 = 0.0
+                if opts.header.len() > 0 {
+                    let title = fit(opts.header, ((inner - 70.0) / CELL).to_u64())
+                    left = width_of(title) + 8.0
+                    px(mut v, 0.0, 0.0, left, 15.0, .Paper)
+                    ink(mut v, 4.0, 1.0, title, .Ink)
+                    left += 10.0
+                }
+                let right = inner
+                if opts.time is .Some(s) {
+                    let text = Format.Clock.text(s)
+                    right -= width_of(text)
+                    ink(mut v, right, 1.0, text, .Muted)
+                    right -= 10.0
+                }
+                px(mut v, left, 7.0, right - left, 1.0, .Line)
+                speak(mut v, opts.header)
+            }
+        }
+        surface(mut v, "response", inner, rows.to_f32() * line_h) { mut v =>
+            let all: str = ""
+            for r in runs { all.push(r.text) }
+            for p in pieces {
+                let x = p.col.to_f32() * cell_w
+                let y = p.row.to_f32() * line_h + (line_h - block_h) / 2.0
+                let tone: Tone = .Paper
+                if p.face is .Some(face) {
+                    match opts.highlight {
+                        .Marker => {
+                            px(mut v, x, std.f32.floor(y) - 1.0, std.text.str_width(p.text).to_f32() * cell_w, block_h, face.tone())
+                            tone = .Ink
+                        }
+                        .Ink => tone = face.tone()
+                        .Off => {}
+                    }
+                }
+                glyphs(mut v, x, y, p.text, tone, size, cell_w, block_h)
+            }
+            speak(mut v, all)
+        }
+        if opts.streaming { live(mut v, "streaming", .Live, true) }
+    }
+}

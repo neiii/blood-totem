@@ -1,0 +1,14 @@
+/// TOTEMui for Blood: 13 Signals (inputs) and 31 Readouts (outputs) over `ui`.
+Package {
+    name: "totem"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "totem", include: ["*.blood"], exclude: ["*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["*_tests.blood"] }
+    ]
+}

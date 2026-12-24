@@ -1,0 +1,132 @@
+/// One line of mixed readout parts. Labels, values, times and deltas are all strips, so their
+/// text shares a baseline however they are combined.
+namespace totem
+
+enum Bit {
+    Gap(f32)
+    /// Bare tracked text.
+    Text { text: str, tone: Tone }
+    /// A value: padded by two points, on paper when inverse.
+    Value { text: str, treatment: Treatment }
+    Rule(Tone)
+    Advance
+    Arrow
+    Home
+    Lamp(Lamp)
+}
+
+@budget(max_heap_allocs: 0)
+fn Bit.width(b: Bit) -> f32 {
+    match b {
+        .Gap(w) => w
+        .Text { text, .. } => width_of(text)
+        .Value { text, .. } => width_of(text) + 4.0
+        .Rule(_) => 2.0
+        .Advance => 10.0
+        .Arrow => 9.0
+        .Home => 7.0
+        .Lamp(_) => 11.0
+    }
+}
+
+fn Bit.paint<Msg>(b: Bit, mut v: ui.View<Msg>, x: f32) {
+    match b {
+        .Gap(_) => {}
+        .Text { text, tone } => ink(mut v, x, 1.0, text, tone)
+        .Value { text, treatment } => match treatment {
+            .Inverse => {
+                px(mut v, x, 1.0, width_of(text) + 4.0, LINE, .Paper)
+                ink(mut v, x + 2.0, 1.0, text, .Ink)
+            }
+            .Plain => ink(mut v, x + 2.0, 1.0, text, .Paper)
+            .Accent => ink(mut v, x + 2.0, 1.0, text, .Blue)
+        }
+        .Rule(tone) => px(mut v, x, 0.0, 2.0, LINE, tone)
+        .Advance => sprite(mut v, x, 1.0, totem.art.ADVANCE, .Green)
+        .Arrow => sprite(mut v, x, 4.0, totem.art.ARROW, .Muted)
+        .Home => sprite(mut v, x, 4.0, totem.art.HOME, .Pink)
+        .Lamp(state) => lamp_at(mut v, x, 1.0, state)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn strip_width(bits: Vec<Bit>) -> f32 {
+    let w: f32 = 0.0
+    for b in bits { w += b.width() }
+    w
+}
+
+/// Lays the bits out left to right in one 15-point line.
+priv fn strip<Msg>(mut v: ui.View<Msg>, key: str, bits: Vec<Bit>) {
+    let w: f32 = 0.0
+    let spoken: str = ""
+    for b in bits {
+        w += b.width()
+        match b {
+            .Text { text, .. } | .Value { text, .. } => {
+                if spoken.len() > 0 { spoken.push(" ") }
+                spoken.push(text)
+            }
+            _ => {}
+        }
+    }
+    if !(w > 0.0) { return }
+    surface(mut v, key, w, 15.0) { mut v =>
+        let x: f32 = 0.0
+        for b in bits {
+            b.paint(mut v, x)
+            x += b.width()
+        }
+        speak(mut v, spoken)
+    }
+}
+
+priv fn push_text(mut bits: Vec<Bit>, text: str, tone: Tone) {
+    bits.push(.Text { text: text.clone(), tone })
+}
+
+/// `PREFIX value UNIT`, leaving out the captions that are empty.
+priv fn push_value(mut bits: Vec<Bit>, prefix: str, text: str, unit: str, treatment: Treatment) {
+    if prefix.len() > 0 {
+        push_text(mut bits, prefix, .Muted)
+        bits.push(.Gap(4.0))
+    }
+    bits.push(.Value { text: text.clone(), treatment })
+    if unit.len() > 0 {
+        bits.push(.Gap(4.0))
+        push_text(mut bits, unit, .Muted)
+    }
+}
+
+/// Breaks `text` into lines of at most `cols` cells, at spaces where it can.
+priv fn wrap_lines(text: str, cols: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let row: str = ""
+    for word in text.split(" ") {
+        let need = std.text.str_width(word)
+        let used = std.text.str_width(row)
+        if row.len() > 0 && used + 1 + need > cols {
+            lines.push(std.mem.take(mut row))
+        } else if row.len() > 0 {
+            row.push(" ")
+        }
+        row.push(word)
+    }
+    if row.len() > 0 { lines.push(move row) }
+    lines
+}
+
+/// As much of `text` as fits in `cols` cells, ending in a dot leader when cut.
+fn fit(text: str, cols: u64) -> str {
+    if std.text.str_width(text) <= cols { return text.clone() }
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        if std.text.str_width(out) + 3 > cols { break }
+        out.push(text[at..next])
+        at = next
+    }
+    out.push("..")
+    out
+}

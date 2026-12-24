@@ -1,0 +1,565 @@
+/// Signals that set a value on a range: fader, encoder, stepper, scrubber and range selector.
+///
+/// Each takes a `Setting` and reports `Edit`s. Drags follow the pointer; arrows step by one,
+/// Page Up and Page Down by ten, Home and End jump to the limits.
+namespace totem
+
+pub struct Fader {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    pub axis: Axis = .Horizontal
+    pub disabled: bool = false
+    pub format: Format = .Plain
+    pub unit: str = ""
+    // Readouts. Nothing shows until you ask for it.
+    pub label: bool = false
+    pub value: bool = false
+    pub scale: bool = false
+    pub binding: Option<Binding> = .None
+    /// Recent values, drawn as a sparkline.
+    pub history: Option<[f64]> = .None
+    /// Output level, on a meter of its own.
+    pub output: Option<f64> = .None
+    pub threshold: Option<f64> = .None
+    pub peak: Option<f64> = .None
+    /// Shows how far the value has moved from here.
+    pub baseline: Option<f64> = .None
+}
+
+/// Where a slider key takes `now`, or `.None` for any other key.
+@budget(max_heap_allocs: 0)
+priv fn slide(r: Range, now: f64, ev: ui.InputEvent) -> Option<f64> {
+    let .Some(key) = plain_key(ev) else { return .None }
+    let to = match key {
+        .Right | .Up => now + r.step
+        .Left | .Down => now - r.step
+        .PageUp => now + 10.0 * r.step
+        .PageDown => now - 10.0 * r.step
+        .Home => r.min
+        .End => r.max
+        _ => return .None
+    }
+    .Some(r.snap(to))
+}
+
+/// Binds the slider keys to the control just declared.
+@inline
+priv fn slide_keys<Msg>(mut v: ui.View<Msg>, r: Range, now: f64, on: |Edit<f64>| -> Msg) {
+    v.on_input { move ev =>
+        match slide(r, now, ev) { .Some(value) => .Send(on(Edit { value, phase: .Commit })), .None => .Pass }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn phase_of(kind: ui.DragKind) -> Phase {
+    match kind { .Start | .Move => .Live, .End => .Commit, .Cancel => .Cancel }
+}
+
+/// Fraction along a track for a drag. The first and last pixel centres are 0 and 1.
+@budget(max_heap_allocs: 0)
+priv fn along(ev: ui.DragEvent, axis: Axis) -> f64 {
+    let f = match axis {
+        .Horizontal => (ev.x - ev.rect.x - 0.5) / 180.0
+        .Vertical => 1.0 - (ev.y - ev.rect.y - 0.5) / 180.0
+    }
+    std.num.clamp<f64>(f.to_f64(), 0.0, 1.0)
+}
+
+/// A mixing-desk fader, with as much readout around it as you like.
+///
+/// ```blood
+/// totem.fader(mut v, "gain", "GAIN", s.gain, totem.Fader { label: true, value: true, scale: true }) { e => .Gain(e) }
+/// ```
+pub fn fader<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<f64>, opts: Fader, on: |Edit<f64>| -> Msg) {
+    let r = Range { min: opts.min, max: opts.max, step: opts.step }
+    let now = r.snap(setting.value)
+    let vertical = opts.axis == .Vertical
+    column(mut v, key, 6.0) { mut v =>
+        fader_head(mut v, label, now, opts)
+        let (w, h): (f32, f32) = if vertical { (20.0, TRACK) } else { (TRACK, 20.0) }
+        let group = v.open_col("group", ui.Box { w: .Hug, gap: 2.0 })
+        let rail = if vertical { v.open_row("rail", ui.Box { w: .Hug, gap: 2.0 }) } else { v.open_col("rail", ui.Box { w: .Hug, gap: 2.0 }) }
+        control(mut v, "control", w, h, opts.disabled) { mut v =>
+            if !opts.disabled {
+                hit(mut v, label, on(Edit { value: r.snap(now + r.step), phase: .Commit }))
+                v.describe(0, opts.format.text(now))
+                v.on_drag { ev => .Some(on(Edit { value: r.at(along(ev, opts.axis)), phase: phase_of(ev.kind) })) }
+                slide_keys(mut v, r, now, on)
+            }
+            fader_art(mut v, r.pixel(now, TRACK), vertical, opts.disabled)
+        }
+        if opts.scale { scale(mut v, "scale", Scale { min: opts.min, max: opts.max, axis: opts.axis }) }
+        v.end(move rail)
+        v.end(move group)
+        fader_tail(mut v, now, opts)
+    }
+}
+
+priv fn fader_head<Msg>(mut v: ui.View<Msg>, label: str, now: f64, opts: Fader) {
+    let name: Vec<Bit> = []
+    if opts.label { push_text(mut name, label, .Paper) }
+    let reading: Vec<Bit> = []
+    if opts.value { push_value(mut reading, "", opts.format.text(now), opts.unit, .Inverse) }
+    if opts.axis == .Vertical {
+        strip(mut v, "name", name)
+        strip(mut v, "reading", reading)
+        if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+        return
+    }
+    let used = strip_width(name) + strip_width(reading) + 24.0
+    let keys_w = if opts.binding is .Some(b) { b.width() } else { 0.0 }
+    let beside = keys_w > 0.0 && used + keys_w <= TRACK
+    if name.len() + reading.len() > 0 || beside {
+        line(mut v, "head", 12.0) { mut v =>
+            strip(mut v, "name", name)
+            strip(mut v, "reading", reading)
+            if beside { if opts.binding is .Some(b) { binding(mut v, "binding", b) } }
+        }
+    }
+    if !beside { if opts.binding is .Some(b) { binding(mut v, "binding", b) } }
+}
+
+priv fn fader_tail<Msg>(mut v: ui.View<Msg>, now: f64, opts: Fader) {
+    if opts.history is .Some(samples) {
+        sparkline(mut v, "history", samples, Sparkline { min: opts.min, max: opts.max, latest: false })
+    }
+    if opts.output is .Some(level) {
+        column(mut v, "output", 4.0) { mut v =>
+            strip(mut v, "name", [.Text { text: "OUT", tone: .Muted }])
+            meter(mut v, "meter", level, Meter {
+                min: opts.min, max: opts.max, scale: false, threshold: opts.threshold, peak: opts.peak
+            })
+        }
+    }
+    if opts.peak.is_none() && opts.baseline.is_none() { return }
+    line(mut v, "moves", 12.0) { mut v =>
+        let bits: Vec<Bit> = []
+        if opts.peak is .Some(peak) { push_value(mut bits, "PEAK", opts.format.text(peak), opts.unit, .Plain) }
+        strip(mut v, "peak", bits)
+        if opts.baseline is .Some(from) { delta(mut v, "delta", from, now, Delta { format: opts.format }) }
+    }
+}
+
+priv fn fader_art<Msg>(mut v: ui.View<Msg>, pos: f32, vertical: bool, still: bool) {
+    let x = if vertical { 3.0 } else { pos - 7.0 }
+    let y = if vertical { 173.0 - pos } else { 3.0 }
+    layer(mut v, "idle", .Idle) { mut v =>
+        fader_rail(mut v, pos, vertical, .Muted)
+        if vertical {
+            sprite(mut v, x, y, totem.art.KNOB_V_PINK, .Pink)
+            sprite(mut v, x, y, totem.art.KNOB_V_INK, .Ink)
+        } else {
+            sprite(mut v, x, y, totem.art.KNOB_PINK, .Pink)
+            sprite(mut v, x, y, totem.art.KNOB_INK, .Ink)
+        }
+    }
+    if still { return }
+    layer(mut v, "hover", .Hover) { mut v =>
+        if vertical { px(mut v, 0.0, 0.0, 20.0, TRACK, .Panel) } else { px(mut v, 0.0, 0.0, TRACK, 20.0, .Panel) }
+        fader_rail(mut v, pos, vertical, .Paper)
+        if vertical {
+            sprite(mut v, x, y, totem.art.KNOB_V_HOVER_PINK, .Pink)
+            sprite(mut v, x, y, totem.art.KNOB_V_HOVER_INK, .Ink)
+        } else {
+            sprite(mut v, x, y, totem.art.KNOB_HOVER_PINK, .Pink)
+            sprite(mut v, x, y, totem.art.KNOB_HOVER_INK, .Ink)
+        }
+    }
+    layer(mut v, "press", .Press) { mut v =>
+        fader_rail(mut v, pos, vertical, .Muted)
+        sprite(mut v, x, y, if vertical { totem.art.KNOB_V_PRESS_PAPER } else { totem.art.KNOB_PRESS_PAPER }, .Paper)
+    }
+}
+
+/// The rail and its end stops, with a gap where the knob sits.
+priv fn fader_rail<Msg>(mut v: ui.View<Msg>, pos: f32, vertical: bool, tone: Tone) {
+    let before = pos - 7.0
+    let after = pos + 8.0
+    if vertical {
+        px(mut v, 10.0, TRACK - before, 1.0, before, tone)
+        px(mut v, 10.0, 0.0, 1.0, TRACK - after, tone)
+        if before > 0.0 { px(mut v, 8.0, 180.0, 5.0, 1.0, tone) }
+        if after < TRACK { px(mut v, 8.0, 0.0, 5.0, 1.0, tone) }
+    } else {
+        px(mut v, 0.0, 10.0, before, 1.0, tone)
+        px(mut v, after, 10.0, TRACK - after, 1.0, tone)
+        if before > 0.0 { px(mut v, 0.0, 8.0, 1.0, 5.0, tone) }
+        if after < TRACK { px(mut v, 180.0, 8.0, 1.0, 5.0, tone) }
+    }
+}
+
+pub struct Encoder {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    /// Points of travel for one step.
+    pub sensitivity: f32 = 4.0
+    pub disabled: bool = false
+    pub format: Format = .Plain
+    pub unit: str = ""
+    pub label: bool = false
+    pub value: bool = false
+    pub secondary: Option<f64> = .None
+    pub limits: bool = false
+    pub step_size: bool = false
+    pub baseline: Option<f64> = .None
+    pub binding: Option<Binding> = .None
+}
+
+/// A rotary encoder. Drag right or up to turn it clockwise.
+///
+/// The drag is relative to where it began, so keep the `Setting` in your state and `apply` each edit.
+pub fn encoder<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<f64>, opts: Encoder, on: |Edit<f64>| -> Msg) {
+    let r = Range { min: opts.min, max: opts.max, step: opts.step }
+    let now = r.snap(setting.value)
+    let start = setting.held ?? now
+    column(mut v, key, 6.0) { mut v =>
+        if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Paper }]) }
+        control(mut v, "control", 56.0, 56.0, opts.disabled) { mut v =>
+            if !opts.disabled {
+                hit(mut v, label, on(Edit { value: r.snap(now + r.step), phase: .Commit }))
+                v.describe(0, opts.format.text(now))
+                v.on_drag { ev =>
+                    let travel = std.f32.trunc((ev.dx - ev.dy) / std.num.max<f32>(opts.sensitivity, 0.5))
+                    .Some(on(Edit { value: r.snap(start + travel.to_f64() * r.step), phase: phase_of(ev.kind) }))
+                }
+                slide_keys(mut v, r, now, on)
+            }
+            encoder_art(mut v, r.fraction(now), opts.disabled)
+        }
+        encoder_tail(mut v, now, opts)
+    }
+}
+
+priv fn encoder_tail<Msg>(mut v: ui.View<Msg>, now: f64, opts: Encoder) {
+    let bits: Vec<Bit> = []
+    if opts.value { push_value(mut bits, "", opts.format.text(now), opts.unit, .Inverse) }
+    strip(mut v, "value", bits)
+    if opts.secondary is .Some(x) { strip(mut v, "secondary", [.Value { text: opts.format.text(x), treatment: .Plain }]) }
+    if opts.limits { limits(mut v, opts.min, opts.max, opts.format) }
+    if opts.step_size {
+        let size: Vec<Bit> = []
+        push_value(mut size, "STEP", opts.format.text(opts.step), "", .Plain)
+        strip(mut v, "step", size)
+    }
+    if opts.baseline is .Some(from) { delta(mut v, "delta", from, now, Delta { format: opts.format }) }
+    if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+}
+
+priv fn limits<Msg>(mut v: ui.View<Msg>, min: f64, max: f64, format: Format) {
+    let bits: Vec<Bit> = []
+    push_value(mut bits, "MIN", format.text(min), "", .Plain)
+    bits.push(.Gap(12.0))
+    push_value(mut bits, "MAX", format.text(max), "", .Plain)
+    strip(mut v, "limits", bits)
+}
+
+priv fn encoder_art<Msg>(mut v: ui.View<Msg>, fraction: f64, still: bool) {
+    layer(mut v, "idle", .Idle) { mut v =>
+        sprite(mut v, 6.0, 6.0, totem.art.ROTOR_MUTED, .Muted)
+        sprite(mut v, 6.0, 6.0, totem.art.ROTOR_PANEL, .Panel)
+        pointer(mut v, 6.0, fraction, .Pink, .Pink)
+    }
+    if still { return }
+    layer(mut v, "hover", .Hover) { mut v =>
+        px(mut v, 0.0, 0.0, 56.0, 56.0, .Panel)
+        sprite(mut v, 6.0, 6.0, totem.art.ROTOR_MUTED, .Paper)
+        sprite(mut v, 6.0, 6.0, totem.art.ROTOR_PANEL, .Panel)
+        pointer(mut v, 6.0, fraction, .Pink, .Paper)
+    }
+    layer(mut v, "press", .Press) { mut v =>
+        sprite(mut v, 6.0, 8.0, totem.art.ROTOR_MUTED, .Pink)
+        sprite(mut v, 6.0, 8.0, totem.art.ROTOR_PANEL, .Ink)
+        pointer(mut v, 8.0, fraction, .Pink, .Paper)
+    }
+}
+
+/// The index line across the cap: 270 degrees of sweep, in two-point blocks.
+priv fn pointer<Msg>(mut v: ui.View<Msg>, top: f32, fraction: f64, tone: Tone, tip: Tone) {
+    let end = ray((fraction - 0.5) * 270.0, 19.0)
+    let length = std.num.max<f32>(std.f32.abs(end.0), std.f32.abs(end.1))
+    let n = length.to_u64()
+    for i in 1..=n {
+        let t = i.to_f32() / length
+        px(mut v, 27.0 + std.f32.round(end.0 * t), top + 21.0 + std.f32.round(end.1 * t), 2.0, 2.0, tone)
+    }
+    px(mut v, 26.0 + end.0, top + 20.0 + end.1, 4.0, 4.0, tip)
+}
+
+pub struct Stepper {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    pub disabled: bool = false
+    pub format: Format = .Plain
+    pub label: bool = false
+    pub limits: bool = false
+    /// The value to come home to.
+    pub default: Option<f64> = .None
+    pub baseline: Option<f64> = .None
+    pub binding: Option<Binding> = .None
+}
+
+/// A value between a minus and a plus button.
+pub fn stepper<Msg>(mut v: ui.View<Msg>, key: str, label: str, current: f64, opts: Stepper, on: |f64| -> Msg) {
+    let r = Range { min: opts.min, max: opts.max, step: opts.step }
+    let now = r.snap(current)
+    column(mut v, key, 6.0) { mut v =>
+        if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Paper }]) }
+        line(mut v, "control", 6.0) { mut v =>
+            push_button(mut v, "less", "-", "Decrease $label", opts.disabled || now <= r.min, on(r.snap(now - r.step)))
+            strip(mut v, "value", [.Value { text: opts.format.text(now), treatment: .Inverse }])
+            push_button(mut v, "more", "+", "Increase $label", opts.disabled || now >= r.max, on(r.snap(now + r.step)))
+        }
+        if opts.limits { limits(mut v, opts.min, opts.max, opts.format) }
+        if opts.default is .Some(home) {
+            let bits: Vec<Bit> = [.Home, .Gap(6.0)]
+            push_value(mut bits, "DEFAULT", opts.format.text(home), "", .Plain)
+            strip(mut v, "default", bits)
+        }
+        if opts.baseline is .Some(from) { delta(mut v, "delta", from, now, Delta { format: opts.format }) }
+        if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+    }
+}
+
+/// A moment marked on a scrubber.
+@derive(Copy, Eq, Show)
+pub struct Cue { pub time: f64, pub shape: Shape = .Square, pub tone: Option<Tone> = .None }
+
+pub struct Scrubber {
+    pub step: f64 = 1.0
+    pub disabled: bool = false
+    pub label: bool = false
+    pub timecode: bool = false
+    pub cues: Option<[Cue]> = .None
+    /// Loaded part of the recording.
+    pub buffered: Option<Interval> = .None
+    pub scale: bool = false
+    pub binding: Option<Binding> = .None
+}
+
+/// Seeks through `duration` seconds.
+pub fn scrubber<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<f64>, duration: f64, opts: Scrubber, on: |Edit<f64>| -> Msg) {
+    let r = Range { min: 0.0, max: duration, step: opts.step }
+    let now = r.snap(setting.value)
+    column(mut v, key, 6.0) { mut v =>
+        let bits: Vec<Bit> = []
+        if opts.label { push_text(mut bits, label, .Paper) }
+        if opts.timecode {
+            if opts.label { bits.push(.Gap(12.0)) }
+            push_time(mut bits, .Elapsed(now), Time {})
+        }
+        strip(mut v, "head", bits)
+        column(mut v, "group", 2.0) { mut v =>
+            control(mut v, "control", TRACK, 20.0, opts.disabled) { mut v =>
+                if !opts.disabled {
+                    hit(mut v, label, on(Edit { value: r.snap(now + r.step), phase: .Commit }))
+                    v.describe(0, "${Format.Plain.text(now)} of ${Format.Plain.text(duration)} seconds")
+                    v.on_drag { ev => .Some(on(Edit { value: r.at(along(ev, .Horizontal)), phase: phase_of(ev.kind) })) }
+                    slide_keys(mut v, r, now, on)
+                }
+                scrubber_art(mut v, r, now, opts)
+            }
+            if opts.scale { scale(mut v, "scale", Scale { min: 0.0, max: duration, unit: "s" }) }
+        }
+        scrubber_tail(mut v, opts)
+    }
+}
+
+priv fn scrubber_tail<Msg>(mut v: ui.View<Msg>, opts: Scrubber) {
+    if opts.buffered is .Some(span) {
+        let bits: Vec<Bit> = []
+        push_value(mut bits, "BUF", Format.Plain.text(span.end), "s", .Accent)
+        strip(mut v, "buffered", bits)
+    }
+    if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+}
+
+priv fn scrubber_art<Msg>(mut v: ui.View<Msg>, r: Range, now: f64, opts: Scrubber) {
+    let x = r.pixel(now, TRACK)
+    layer(mut v, "idle", .Idle) { mut v => scrub_lane(mut v, r, x, .Idle, opts) }
+    if opts.disabled { return }
+    layer(mut v, "hover", .Hover) { mut v =>
+        px(mut v, 0.0, 0.0, TRACK, 20.0, .Panel)
+        scrub_lane(mut v, r, x, .Hover, opts)
+    }
+    layer(mut v, "press", .Press) { mut v => scrub_lane(mut v, r, x, .Press, opts) }
+}
+
+priv fn scrub_lane<Msg>(mut v: ui.View<Msg>, r: Range, x: f32, when: When, opts: Scrubber) {
+    let tone: Tone = if when == .Hover { .Paper } else { .Muted }
+    px(mut v, 0.0, 10.0, TRACK, 1.0, tone)
+    px(mut v, 0.0, 8.0, 1.0, 5.0, tone)
+    px(mut v, 180.0, 8.0, 1.0, 5.0, tone)
+    if opts.buffered is .Some(span) {
+        let from = r.pixel(span.start, TRACK)
+        let to = r.pixel(span.end, TRACK)
+        px(mut v, from, 15.0, to - from + 1.0, 1.0, .Blue)
+        px(mut v, to, 14.0, 1.0, 3.0, .Blue)
+    }
+    if opts.cues is .Some(cues) {
+        for c in cues {
+            if c.time < 0.0 || c.time > r.max { continue }
+            mark(mut v, r.pixel(c.time, TRACK), 10.0, c.shape, c.tone ?? c.shape.tone())
+        }
+    }
+    wake(mut v, x, 20.0)
+    surface(mut v, "cursor", TRACK, 20.0) { mut v =>
+        cursor(mut v, x, 20.0)
+        match when {
+            .Idle => {}
+            .Hover => px(mut v, x - 3.0, 0.0, 7.0, 3.0, .Paper)
+            .Press => {
+                px(mut v, x - 4.0, 0.0, 9.0, 3.0, .Blue)
+                px(mut v, x, 0.0, 1.0, 20.0, .Blue)
+            }
+        }
+    }
+}
+
+pub struct RangeSelector {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    /// Shortest interval the handles can close to.
+    pub min_span: f64 = 0.0
+    pub disabled: bool = false
+    pub label: bool = false
+    pub span: bool = false
+    pub scale: bool = false
+    /// The in and out points, as minutes and seconds.
+    pub endpoints: bool = false
+    pub distribution: Option<[f64]> = .None
+    pub binding: Option<Binding> = .None
+}
+
+/// `x` snapped to the range, in order, and at least `min_span` long.
+@budget(max_heap_allocs: 0)
+priv fn settle(x: Interval, r: Range, min_span: f64) -> Interval {
+    let gap = std.num.clamp<f64>(min_span, 0.0, r.span())
+    let start = std.num.min<f64>(r.snap(x.start), r.snap(r.max - gap))
+    let end = std.num.max<f64>(r.snap(x.end), r.snap(start + gap))
+    Interval { start, end }
+}
+
+/// An interval with a handle on each end. The handles push up to `min_span` apart, never past.
+pub fn range_selector<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<Interval>, opts: RangeSelector, on: |Edit<Interval>| -> Msg) {
+    let r = Range { min: opts.min, max: opts.max, step: opts.step }
+    let gap = std.num.clamp<f64>(opts.min_span, 0.0, r.span())
+    let now = settle(setting.value, r, gap)
+    let from = r.pixel(now.start, TRACK)
+    let to = r.pixel(now.end, TRACK)
+    // Each handle owns the track on its side of the middle. Coinciding handles at an end leave
+    // room for the one that can still move.
+    let split = std.num.clamp<f32>(std.f32.floor((from + to) / 2.0) + 1.0, 8.0, TRACK - 8.0)
+    column(mut v, key, 6.0) { mut v =>
+        range_head(mut v, label, now, opts)
+        column(mut v, "group", 2.0) { mut v =>
+            control(mut v, "control", TRACK, 20.0, opts.disabled) { mut v =>
+                if !opts.disabled {
+                    let halves = v.open_row("halves", ui.Box { w: .Fill, h: .Fill })
+                    let left = v.open_stack("start", ui.Box { w: .Fixed(split), h: .Fill })
+                    let low = Range { max: r.snap(now.end - gap), ..r }
+                    hit(mut v, "$label start", on(Edit { value: Interval { start: low.snap(now.start + r.step), end: now.end }, phase: .Commit }))
+                    v.describe(0, Format.Plain.text(now.start))
+                    v.on_drag { ev =>
+                        let x = r.at(((ev.x - ev.rect.x - 0.5) / 180.0).to_f64())
+                        let start = std.num.clamp<f64>(x, r.min, std.num.max<f64>(r.min, now.end - gap))
+                        .Some(on(Edit { value: Interval { start: r.snap(start), end: now.end }, phase: phase_of(ev.kind) }))
+                    }
+                    handle_keys(mut v, low, now, false, on)
+                    v.end(move left)
+                    let right = v.open_stack("end", ui.Box { w: .Fill, h: .Fill })
+                    let high = Range { min: r.snap(now.start + gap), ..r }
+                    hit(mut v, "$label end", on(Edit { value: Interval { start: now.start, end: high.snap(now.end + r.step) }, phase: .Commit }))
+                    v.describe(0, Format.Plain.text(now.end))
+                    v.on_drag { ev =>
+                        let x = r.at((1.0 - (ev.rect.right() - ev.x - 0.5) / 180.0).to_f64())
+                        let end = std.num.clamp<f64>(x, std.num.min<f64>(r.max, now.start + gap), r.max)
+                        .Some(on(Edit { value: Interval { start: now.start, end: r.snap(end) }, phase: phase_of(ev.kind) }))
+                    }
+                    handle_keys(mut v, high, now, true, on)
+                    v.end(move right)
+                    v.end(move halves)
+                }
+                range_art(mut v, from, to, opts.disabled)
+            }
+            if opts.scale { scale(mut v, "scale", Scale { min: opts.min, max: opts.max }) }
+        }
+        range_tail(mut v, now, opts)
+    }
+}
+
+/// Slider keys for one handle, inside the part of the range it may reach.
+@inline
+priv fn handle_keys<Msg>(mut v: ui.View<Msg>, r: Range, now: Interval, end: bool, on: |Edit<Interval>| -> Msg) {
+    v.on_input { move ev =>
+        match slide(r, if end { now.end } else { now.start }, ev) {
+            .Some(x) => {
+                let value = if end { Interval { start: now.start, end: x } } else { Interval { start: x, end: now.end } }
+                .Send(on(Edit { value, phase: .Commit }))
+            }
+            .None => .Pass
+        }
+    }
+}
+
+priv fn range_head<Msg>(mut v: ui.View<Msg>, label: str, now: Interval, opts: RangeSelector) {
+    let bits: Vec<Bit> = []
+    if opts.label { push_text(mut bits, label, .Paper) }
+    if opts.span {
+        if opts.label { bits.push(.Gap(12.0)) }
+        push_value(mut bits, "SPAN", Format.Plain.text(now.end - now.start), "s", .Inverse)
+    }
+    strip(mut v, "head", bits)
+}
+
+priv fn range_tail<Msg>(mut v: ui.View<Msg>, now: Interval, opts: RangeSelector) {
+    if opts.endpoints {
+        let bits: Vec<Bit> = []
+        push_value(mut bits, "IN", Format.Clock.text(now.start), "", .Plain)
+        bits.push(.Gap(12.0))
+        push_value(mut bits, "OUT", Format.Clock.text(now.end), "", .Plain)
+        strip(mut v, "endpoints", bits)
+    }
+    if opts.distribution is .Some(samples) {
+        sparkline(mut v, "distribution", samples, Sparkline { plot: .Bars, latest: false })
+    }
+    if opts.binding is .Some(b) { binding(mut v, "binding", b) }
+}
+
+priv fn range_art<Msg>(mut v: ui.View<Msg>, from: f32, to: f32, still: bool) {
+    layer(mut v, "idle", .Idle) { mut v =>
+        range_lane(mut v, from, to, .Muted, .Blue)
+        bracket(mut v, from, 4.0, 13.0, 5.0, 1.0, false, .Pink)
+        bracket(mut v, to, 4.0, 13.0, 5.0, 1.0, true, .Pink)
+    }
+    if still { return }
+    layer(mut v, "hover", .Hover) { mut v =>
+        px(mut v, 0.0, 0.0, TRACK, 20.0, .Panel)
+        range_lane(mut v, from, to, .Paper, .Blue)
+        bracket(mut v, from, 3.0, 15.0, 7.0, 1.0, false, .Paper)
+        bracket(mut v, to, 3.0, 15.0, 7.0, 1.0, true, .Paper)
+    }
+    layer(mut v, "press", .Press) { mut v =>
+        range_lane(mut v, from, to, .Muted, .Paper)
+        bracket(mut v, from - 1.0, 6.0, 9.0, 6.0, 3.0, false, .Paper)
+        bracket(mut v, to + 1.0, 6.0, 9.0, 6.0, 3.0, true, .Paper)
+    }
+}
+
+priv fn range_lane<Msg>(mut v: ui.View<Msg>, from: f32, to: f32, rail: Tone, span: Tone) {
+    px(mut v, 0.0, 10.0, TRACK, 1.0, rail)
+    px(mut v, 0.0, 8.0, 1.0, 5.0, rail)
+    px(mut v, 180.0, 8.0, 1.0, 5.0, rail)
+    px(mut v, from, 10.0, to - from + 1.0, 1.0, span)
+}
+
+/// A square bracket whose upright stands on pixel `x`.
+priv fn bracket<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, h: f32, w: f32, stroke: f32, closing: bool, tone: Tone) {
+    let left = if closing { x - w + 1.0 } else { x }
+    px(mut v, left, y, w, 1.0, tone)
+    px(mut v, left, y + h - 1.0, w, 1.0, tone)
+    px(mut v, if closing { x - stroke + 1.0 } else { x }, y, stroke, h, tone)
+}

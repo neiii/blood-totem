@@ -1,0 +1,182 @@
+/// Shared vocabulary of the kit: inks, ranges, and the `Setting`/`Edit` pair every Signal speaks.
+namespace totem
+
+/// Tracked glyph cell: Departure Mono is 7 points wide at 11 points, plus 1 point of tracking.
+pub const CELL: f32 = 8.0
+/// Line box of all 11-point text.
+pub const LINE: f32 = 13.0
+/// Length of every fader, meter and scale. Its 181 pixels put a pixel on each end and the centre.
+pub const TRACK: f32 = 181.0
+/// Side of every two-axis plot.
+pub const PLOT: f32 = 128.0
+/// The original dims to 44%. `ui` blends in linear light, where the same grey takes 18%.
+const DISABLED_OPACITY: f32 = 0.18
+priv const ZERO: std.text.Char = std.text.Char('0')
+
+/// The kit's inks. Components take a `Tone`, never a raw color.
+@derive(Copy, Eq, Show)
+pub enum Tone { Paper, Muted, Line, Panel, Ink, Blue, Green, Red, Pink }
+
+@budget(max_heap_allocs: 0)
+pub fn Tone.color(t: Tone) -> ui.Color {
+    let rgb: u32 = match t {
+        .Paper => 0xecebe6
+        .Muted => 0x8a8a92
+        .Line => 0x3c3c44
+        .Panel => 0x101015
+        .Ink => 0x07070a
+        .Blue => 0x7aa8ff
+        .Green => 0x3ee0a8
+        .Red => 0xff5c5c
+        .Pink => 0xf08ccc
+    }
+    ui.Color.from_rgb(rgb, 1.0)
+}
+
+/// Controller face-button color. On a gamepad: cross, triangle, circle, square.
+@derive(Copy, Eq, Show)
+pub enum Face { Blue, Green, Red, Pink }
+
+@budget(max_heap_allocs: 0)
+pub fn Face.tone(f: Face) -> Tone {
+    match f { .Blue => .Blue, .Green => .Green, .Red => .Red, .Pink => .Pink }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Axis { Horizontal, Vertical }
+
+/// How a value is set: paper block, bare text, or bare blue text.
+@derive(Copy, Eq, Show)
+pub enum Treatment { Inverse, Plain, Accent }
+
+/// How a number is written.
+@derive(Copy, Eq, Show)
+pub enum Format {
+    /// Shortest decimal: `70`, `0.72`.
+    Plain
+    /// Exactly this many decimals: `1.00`.
+    Fixed(u8)
+    /// Whole number padded with zeros: `08`.
+    Padded(u64)
+    /// Minutes and seconds: `01:15`.
+    Clock
+}
+
+pub fn Format.text(f: Format, x: f64) -> str {
+    if !std.f64.is_finite(x) { return "--" }
+    let out: str = ""
+    match f {
+        .Plain => std.text.push_f64_shortest_compact(mut out, tidy(x))
+        .Fixed(n) => std.text.push_f64(mut out, x, std.num.min<u8>(n, 18))
+        .Padded(n) => {
+            let whole = std.f64.round(x)
+            if whole < 0.0 { out.push("-") }
+            std.text.push_u64_pad_start(mut out, std.f64.abs(whole).to_u64(), n, ZERO)
+        }
+        .Clock => {
+            let s = std.f64.floor(std.f64.abs(x)).to_u64()
+            if x < 0.0 { out.push("-") }
+            std.text.push_u64_pad_start(mut out, s / 60, 2, ZERO)
+            out.push(":")
+            std.text.push_u64_pad_start(mut out, s % 60, 2, ZERO)
+        }
+    }
+    out
+}
+
+/// Drops binary noise such as `0.30000000000000004`, and negative zero.
+@budget(max_heap_allocs: 0)
+priv fn tidy(x: f64) -> f64 {
+    if std.f64.abs(x) >= 1_000_000.0 { return x }
+    let y = std.f64.round(x * 1_000_000_000.0) / 1_000_000_000.0
+    if y == 0.0 { 0.0 } else { y }
+}
+
+/// An interval with a step. Bad bounds never trap: everything collapses to `min`.
+@derive(Copy, Eq, Show)
+pub struct Range { pub min: f64 = 0.0, pub max: f64 = 100.0, pub step: f64 = 1.0 }
+
+@budget(max_heap_allocs: 0)
+pub fn Range.span(r: Range) -> f64 {
+    let s = r.max - r.min
+    if std.f64.is_finite(s) && s > 0.0 { s } else { 0.0 }
+}
+
+/// Where `x` lies in the range, from 0 to 1.
+@budget(max_heap_allocs: 0)
+pub fn Range.fraction(r: Range, x: f64) -> f64 {
+    let s = r.span()
+    if !(s > 0.0) || std.f64.is_nan(x) { return 0.0 }
+    std.num.clamp<f64>((x - r.min) / s, 0.0, 1.0)
+}
+
+/// The step nearest `x`, inside the range.
+@budget(max_heap_allocs: 0)
+pub fn Range.snap(r: Range, x: f64) -> f64 {
+    let s = r.span()
+    if !(s > 0.0) || std.f64.is_nan(x) || x <= r.min { return r.min }
+    if x >= r.max { return r.max }
+    if !(r.step > 0.0) || !std.f64.is_finite(r.step) { return tidy(x) }
+    let i = std.f64.round((x - r.min) / r.step + 0.0000001)
+    std.num.min<f64>(tidy(r.min + r.step * i), r.max)
+}
+
+/// The step at `fraction` of the range.
+@budget(max_heap_allocs: 0)
+pub fn Range.at(r: Range, fraction: f64) -> f64 { r.snap(r.min + r.span() * fraction) }
+
+/// Pixel of `x` on a track of `length` pixels. Both ends own a pixel.
+@budget(max_heap_allocs: 0)
+pub fn Range.pixel(r: Range, x: f64, length: f32) -> f32 {
+    std.f64.round(r.fraction(x) * (length - 1.0).to_f64()).to_f32()
+}
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Interval { pub start: f64 = 0.0, pub end: f64 = 0.0 }
+
+/// Default axis of `xy_pad`, `movement_trail` and `scope`.
+pub const PAD: Range = Range { min: -64.0, max: 64.0, step: 1.0 }
+
+/// Plot pixel of a point, with positive Y up. The far edge clips to the last visible pixel.
+@budget(max_heap_allocs: 0)
+pub fn project(p: Point, x: Range, y: Range) -> (f32, f32) {
+    let side = PLOT.to_f64()
+    let px = std.num.min<f64>(side - 1.0, std.f64.round(side * x.fraction(p.x)))
+    let py = std.num.min<f64>(side - 1.0, std.f64.round(side * (1.0 - y.fraction(p.y))))
+    (px.to_f32(), py.to_f32())
+}
+
+/// Where an edit is in its life: moving, let go, or called off.
+@derive(Copy, Eq, Show)
+pub enum Phase { Live, Commit, Cancel }
+
+/// What a Signal reports. Drags send `.Live` while moving, then `.Commit` or `.Cancel`; a key press
+/// sends one `.Commit`.
+@derive(Copy, Eq, Show)
+pub struct Edit<T> { pub value: T, pub phase: Phase = .Live }
+
+/// The state behind a continuous Signal: its value, and where the current drag started.
+@derive(Copy, Eq, Show)
+pub struct Setting<T> { pub value: T, pub held: Option<T> = .None }
+
+@budget(max_heap_allocs: 0)
+pub fn Setting.at<T: std.Copy>(value: T) -> Setting<T> { Setting { value } }
+
+/// Applies an edit and returns true when it commits a new value. Cancelling restores the value
+/// from before the drag.
+@budget(max_heap_allocs: 0)
+pub fn Setting.apply<T: std.Copy + std.Eq>(mut s: Setting<T>, e: Edit<T>) -> bool {
+    let start = s.held ?? s.value
+    match e.phase {
+        .Live => { s.held = .Some(start); s.value = e.value; false }
+        .Commit => { s.held = .None; s.value = e.value; e.value != start }
+        .Cancel => { s.held = .None; s.value = start; false }
+    }
+}
+
+/// True while a drag is in progress.
+@budget(max_heap_allocs: 0)
+pub fn Setting.is_active<T: std.Copy>(s: Setting<T>) -> bool { s.held.is_some() }

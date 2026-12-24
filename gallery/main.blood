@@ -1,0 +1,352 @@
+/// `blood run totem.gallery.main`: every Signal and Readout on one page.
+namespace totem.gallery
+
+@derive(Eq)
+pub enum Msg {
+    Gain(totem.Edit<f64>)
+    Level(totem.Edit<f64>)
+    Mix(totem.Edit<f64>)
+    Seek(totem.Edit<f64>)
+    Loop(totem.Edit<totem.Interval>)
+    Move(totem.Edit<totem.Point>)
+    Step(f64)
+    Source(u64)
+    Monitor
+    Kick
+    Fire
+    Strike(totem.Strike)
+    Deck(totem.Command)
+    Say(totem.Draft)
+    Tick
+}
+
+pub struct State {
+    pub gain: totem.Setting<f64> = totem.Setting.at(70.0)
+    pub level: totem.Setting<f64> = totem.Setting.at(62.0)
+    pub mix: totem.Setting<f64> = totem.Setting.at(0.72)
+    pub seek: totem.Setting<f64> = totem.Setting.at(24.0)
+    pub loop_range: totem.Setting<totem.Interval> = totem.Setting.at(totem.Interval { start: 12.0, end: 40.0 })
+    pub pan: totem.Setting<totem.Point> = totem.Setting.at(totem.Point { x: 20.0, y: 12.0 })
+    pub step: f64 = 8.0
+    pub source: u64 = 0
+    pub monitor: bool = true
+    pub kick: bool = true
+    pub fires: u64 = 0
+    pub hits: u64 = 0
+    pub playback: totem.Playback = .Paused
+    pub message: str = ""
+    pub sent: str = ""
+    pub angle: f64 = 45.0
+    pub trail: Vec<totem.Point> = []
+    pub samples: Vec<f64> = []
+}
+
+pub fn State.demo() -> State {
+    let s = State {}
+    s.samples = [22.0, 38.0, 31.0, 55.0, 47.0, 68.0, 60.0, 82.0, 58.0, 71.0, 44.0, 62.0, 75.0, 52.0, 66.0, 70.0]
+    s.trail = [
+        totem.Point { x: -44.0, y: -30.0 }, totem.Point { x: -30.0, y: 8.0 }, totem.Point { x: -12.0, y: -10.0 }
+        totem.Point { x: 4.0, y: 22.0 }, totem.Point { x: 20.0, y: 12.0 }
+    ]
+    s
+}
+
+fn key(name: str, face: totem.Face) -> Option<totem.Binding> {
+    .Some(totem.Binding { keys: [name.clone()], face })
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(totem.backdrop(24.0))
+    v.scroll("root", ui.Box { h: .Fill, gap: 28.0, style: root }) { mut v =>
+        let top: Vec<totem.FaceKey> = [
+            totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
+        ]
+        totem.header(mut v, "title", "TOTEM", totem.Header {
+            keys: move top, status: "13 SIGNALS / 31 READOUTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
+        })
+        signals(s, mut v)
+        readouts(s, mut v)
+    }
+}
+
+/// A captioned cell. The gallery is rows of these.
+fn cell(mut v: ui.View<Msg>, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(name, ui.Box { w: .Fixed(w), gap: 10.0 }) { mut v =>
+        totem.label(mut v, "caption", name, totem.Label { tone: .Line })
+        body(mut v)
+    }
+}
+
+fn row(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Hug, gap: 28.0 }) { mut v => body(mut v) }
+}
+
+fn signals(s: State, mut v: ui.View<Msg>) {
+    row(mut v, "signals-1") { mut v =>
+        cell(mut v, "FADER", 184.0) { mut v =>
+            totem.fader(mut v, "gain", "GAIN", s.gain, totem.Fader {
+                label: true, value: true, unit: "%", scale: true, history: .Some(s.samples)
+                output: .Some(s.level.value), threshold: .Some(85.0), peak: .Some(90.0), baseline: .Some(70.0)
+                binding: .Some(totem.Binding { keys: ["←", "→"] })
+            }) { e => .Gain(e) }
+        }
+        cell(mut v, "FADER VERTICAL", 120.0) { mut v =>
+            totem.fader(mut v, "level", "OUT", s.level, totem.Fader { axis: .Vertical, label: true, value: true, scale: true }) { e => .Level(e) }
+        }
+        cell(mut v, "ENCODER", 150.0) { mut v =>
+            totem.encoder(mut v, "mix", "MIX", s.mix, totem.Encoder {
+                max: 1.0, step: 0.01, label: true, value: true, limits: true, step_size: true, baseline: .Some(0.5)
+                binding: .Some(totem.Binding { input: .Midi, keys: ["CC", "07"], face: .Pink })
+            }) { e => .Mix(e) }
+        }
+        cell(mut v, "XY PAD", 150.0) { mut v =>
+            totem.xy_pad(mut v, "pan", "Position", s.pan, totem.XYPad {
+                axes: .Some(("X PAN", "Y TILT")), grid: true, coordinates: true, trail: .Some(s.trail)
+            }) { e => .Move(e) }
+        }
+        cell(mut v, "TRIGGER PAD", 230.0) { mut v =>
+            totem.trigger_pad(mut v, "hit", "HIT", totem.TriggerPad {
+                binding: key("K", .Green), hold: .Some(0.4), repeat: .Some(4.0), pressure: .Some(0.7)
+            }) { k => .Strike(k) }
+        }
+    }
+    row(mut v, "signals-2") { mut v =>
+        cell(mut v, "SCRUBBER", 184.0) { mut v =>
+            let cues: Vec<totem.Cue> = [totem.Cue { time: 12.0 }, totem.Cue { time: 36.0, shape: .Dot }]
+            totem.scrubber(mut v, "seek", "SEEK", s.seek, 60.0, totem.Scrubber {
+                label: true, timecode: true, cues: .Some(cues), buffered: .Some(totem.Interval { start: 0.0, end: 48.0 }), scale: true
+            }) { e => .Seek(e) }
+        }
+        cell(mut v, "RANGE SELECTOR", 184.0) { mut v =>
+            totem.range_selector(mut v, "loop", "LOOP", s.loop_range, totem.RangeSelector {
+                max: 60.0, min_span: 1.0, label: true, span: true, scale: true, endpoints: true, distribution: .Some(s.samples)
+            }) { e => .Loop(e) }
+        }
+        cell(mut v, "TRANSPORT", 230.0) { mut v =>
+            totem.transport(mut v, "deck", s.playback, s.seek.value, 60.0, totem.Transport {
+                status: true, clock: true, speed: .Some(1.0), progress: true, binding: key("SPACE", .Green)
+            }) { c => .Deck(c) }
+        }
+        cell(mut v, "STEPPER", 200.0) { mut v =>
+            totem.stepper(mut v, "step", "STEP", s.step, totem.Stepper {
+                max: 16.0, format: .Padded(2), label: true, limits: true, default: .Some(8.0), baseline: .Some(8.0)
+            }) { x => .Step(x) }
+        }
+    }
+    row(mut v, "signals-3") { mut v =>
+        cell(mut v, "SELECTOR", 260.0) { mut v =>
+            let sources: Vec<totem.Choice> = [
+                totem.Choice { name: "PAD", code: "A", description: "TOUCH SURFACE" }
+                totem.Choice { name: "MIC", code: "B", description: "CONDENSER" }
+                totem.Choice { name: "AUX", code: "C", disabled: true }
+            ]
+            totem.selector(mut v, "source", "SOURCE", sources, s.source, totem.Selector {
+                label: true, description: true, mode: "PAD", bindings: key("J", .Blue)
+            }) { i => .Source(i) }
+        }
+        cell(mut v, "BUTTON", 160.0) { mut v =>
+            totem.button(mut v, "fire", "TRIGGER", totem.Button {
+                id: "01", binding: key("K", .Green), target: "KICK", count: .Some(s.fires), last: .Some(3.0)
+            }, .Fire)
+            totem.button(mut v, "locked", "LOCKED", totem.Button { disabled: true }, .Fire)
+        }
+        cell(mut v, "SWITCH", 190.0) { mut v =>
+            totem.switch(mut v, "monitor", "MONITOR", s.monitor, totem.Switch {
+                label: true, state: true, binding: key("M", .Green), effect: "CHANNEL"
+                activity: .Some(if s.monitor { .Live } else { .Offline })
+            }, .Monitor)
+            totem.switch(mut v, "other", "OPEN", !s.monitor, totem.Switch { state: true }, .Monitor)
+        }
+        cell(mut v, "OPTION ROW", 184.0) { mut v =>
+            totem.option_row(mut v, "kick", "KICK 03", s.kick, totem.OptionRow {
+                binding: key("K", .Green), metadata: .Some(("LANE", "08")), confidence: .Some(82.0)
+            }, .Kick)
+            totem.option_row(mut v, "snare", "SNARE 11", !s.kick, totem.OptionRow {}, .Kick)
+        }
+    }
+    cell(mut v, "TEXT INPUT", 260.0) { mut v =>
+        totem.text_input(mut v, "say", "Message", s.message, totem.TextInput {
+            label: true, tokens: .Some((s.message.len(), 100)), target: "TOTEM", mode: "DRAFT"
+            shortcut: key("ENTER", .Blue)
+        }) { move d => .Say(move d) }
+    }
+}
+
+fn readouts(s: State, mut v: ui.View<Msg>) {
+    row(mut v, "readouts-1") { mut v =>
+        cell(mut v, "METER", 184.0) { mut v =>
+            totem.meter(mut v, "plain", s.gain.value, totem.Meter { peak: .Some(90.0), threshold: .Some(85.0) })
+            totem.meter(mut v, "cut", s.level.value, totem.Meter { segmented: true, scale: false })
+        }
+        cell(mut v, "SPARKLINE", 170.0) { mut v =>
+            totem.sparkline(mut v, "line", s.samples, totem.Sparkline { window: .Some(30.0), extrema: true })
+            totem.sparkline(mut v, "filled", s.samples, totem.Sparkline { plot: .Filled, latest: false })
+        }
+        cell(mut v, "GRID", 280.0) { mut v =>
+            totem.grid(mut v, "plane", .Some(totem.Point { x: 6.0, y: 9.0 }), totem.Grid {
+                previous: .Some(totem.Point { x: -8.0, y: -5.0 }), coordinates: true, distance: .Some(.Travel)
+                quadrants: .Some(["02", "01", "03", "04"])
+            })
+        }
+        cell(mut v, "SCOPE", 130.0) { mut v =>
+            let targets: Vec<totem.Target> = [
+                totem.Target { at: totem.Point { x: 24.0, y: 30.0 }, kind: .Diamond, tag: "BA24" }
+                totem.Target { at: totem.Point { x: -30.0, y: -12.0 }, kind: .Cross }
+                totem.Target { at: totem.Point { x: 10.0, y: -34.0 } }
+            ]
+            totem.scope(mut v, "radar", targets, totem.Scope { angle: s.angle, tags: true, caption: true })
+        }
+        cell(mut v, "IDEA WHEEL", 120.0) { mut v =>
+            let slots: Vec<totem.WheelItem> = [
+                totem.WheelItem { name: "BASS" }, totem.WheelItem { name: "LEAD" }, totem.WheelItem { name: "PAD" }
+            ]
+            totem.idea_wheel(mut v, "wheel", slots, s.source, totem.IdeaWheel {})
+        }
+    }
+    row(mut v, "readouts-2") { mut v =>
+        cell(mut v, "EVENT LANES", 220.0) { mut v =>
+            let tracks: Vec<totem.Track> = [
+                totem.Track { label: "KCK", events: [totem.LaneEvent { time: 2.0 }, totem.LaneEvent { time: 9.0 }, totem.LaneEvent { time: 17.0 }] }
+                totem.Track { label: "SNR", events: [totem.LaneEvent { time: 5.0, shape: .Diamond }, totem.LaneEvent { time: 14.0, shape: .Cross }] }
+                totem.Track { label: "HAT", events: [totem.LaneEvent { time: 3.0, shape: .Tick }, totem.LaneEvent { time: 7.0, shape: .Tick }, totem.LaneEvent { time: 12.0, shape: .Dot }] }
+            ]
+            totem.event_lanes(mut v, "lanes", tracks, totem.Interval { start: 0.0, end: 20.0 }, totem.EventLanes { playhead: .Some(11.0) })
+            totem.time_axis(mut v, "axis", 75.0, 20.0, totem.TimeAxis { ticks: true, clock: .Some(45296.0) })
+        }
+        cell(mut v, "PLAYHEAD", 150.0) { mut v => totem.playhead(mut v, "now", .Checker, true) }
+        cell(mut v, "TRAIL", 130.0) { mut v => totem.movement_trail(mut v, "trail", s.trail, totem.MovementTrail { grid: true }) }
+        cell(mut v, "STATUS", 150.0) { mut v =>
+            let items: Vec<totem.Item> = [
+                totem.Item { name: "CUTOFF", value: "122" }, totem.Item { name: "RESO", value: "49" }, totem.Item { name: "DRIVE", value: "07" }
+            ]
+            totem.status(mut v, "table", items, totem.Status { rate: "122", depth: "49" })
+        }
+        cell(mut v, "CONTROLS", 184.0) { mut v => totem.controls(mut v, "ctrl", "NIGHT", "15 FPS", "08", false) }
+    }
+    row(mut v, "readouts-3") { mut v =>
+        cell(mut v, "VALUE / TIME", 190.0) { mut v =>
+            totem.value(mut v, "v1", "70", totem.Value { prefix: "GAIN", unit: "%" })
+            totem.value(mut v, "v2", "0.72", totem.Value { treatment: .Accent })
+            totem.time(mut v, "t1", .Elapsed(75.42), totem.Time { auto: true, fraction: true })
+            totem.time(mut v, "t2", .Remaining(42.0), totem.Time { auto: true })
+            totem.time(mut v, "t3", .Ago(8.0), totem.Time { auto: true })
+            totem.time(mut v, "t4", .At(45296.0), totem.Time { auto: true })
+            totem.delta(mut v, "d1", 64.0, 70.0, totem.Delta { current: true })
+            totem.counter(mut v, "c1", 12.0, 64.0, totem.Counter { remaining: true })
+        }
+        cell(mut v, "STATE", 190.0) { mut v =>
+            totem.state_lamp(mut v, "on", .On, totem.StateLamp { elapsed: .Some(12.0) })
+            totem.state_lamp(mut v, "off", .Off, totem.StateLamp {})
+            totem.state_lamp(mut v, "sel", .Selected, totem.StateLamp {})
+            totem.state_lamp(mut v, "pend", .Pending, totem.StateLamp {})
+            totem.live(mut v, "live", .Live, true)
+            totem.live(mut v, "held", .Held, true)
+            totem.live(mut v, "idle", .Offline, true)
+        }
+        cell(mut v, "TAGS", 110.0) { mut v =>
+            totem.data_tag(mut v, "a", "BA24", totem.DataTag { value: "FL310" })
+            totem.data_tag(mut v, "b", "KL07", totem.DataTag { value: "FL280", state: .Idle })
+            totem.data_tag(mut v, "c", "AF12", totem.DataTag { state: .Pinned })
+            totem.frequency_tag(mut v, "f1", "130.02", totem.FrequencyTag {})
+            totem.frequency_tag(mut v, "f2", "134.95", totem.FrequencyTag { state: .Idle })
+            totem.frequency_tag(mut v, "f3", "120.10", totem.FrequencyTag { state: .Live })
+        }
+        cell(mut v, "CALLOUT / SLOT", 130.0) { mut v =>
+            totem.callout(mut v, "call", "SIG 35", "SNR -7", totem.Callout { third: "DUR 6.9s", accent: .Signal })
+            totem.wheel_slot(mut v, "s1", "BASS", totem.WheelSlot { pinned: true })
+            totem.wheel_slot(mut v, "s2", "LEAD", totem.WheelSlot { idle: true, notched: true })
+            totem.label(mut v, "l1", "CHANNEL", totem.Label { tone: .Blue, rule: true })
+        }
+        cell(mut v, "PANEL / MARKERS", 160.0) { mut v =>
+            totem.panel(mut v, "panel", "OSC 1", false) { mut v =>
+                totem.chip(mut v, "wave", "WAVE", "SAW", .Inverse)
+                totem.chip(mut v, "tune", "TUNE", "+7", .Accent)
+            }
+            v.row("marks", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let shapes: Vec<totem.Shape> = [.Square, .Tick, .Dot, .Diamond, .Cross, .Chevron, .Plus, .Rise, .Outline, .Bar, .Peak, .Cap]
+                for i in 0..6u64 { totem.marker(mut v, "m$i", shapes[i], shapes[i].tone()) }
+            }
+            v.row("more", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let shapes: Vec<totem.Shape> = [.Plus, .Rise, .Outline, .Bar, .Peak, .Cap]
+                for i in 0..6u64 { totem.marker(mut v, "m$i", shapes[i], shapes[i].tone()) }
+                totem.blip(mut v, "b", .Chevron, .Pink)
+            }
+        }
+    }
+    row(mut v, "readouts-4") { mut v =>
+        cell(mut v, "CHAT OUTPUT", 392.0) { mut v =>
+            let runs: Vec<totem.Run> = [
+                totem.Run { text: "The kick sits " }, totem.Run { text: "under the bass", highlight: .Some(.Green) }
+                totem.Run { text: " because both peak near 60 Hz. Cut " }, totem.Run { text: "3 dB", highlight: .Some(.Pink) }
+                totem.Run { text: " from the bass there.\nThen raise the kick until the meter reads 85." }
+            ]
+            totem.chat_output(mut v, "reply", runs, totem.ChatOutput { compact: true, header: "RESPONSE", time: .Some(75.0), streaming: true })
+        }
+        cell(mut v, "BINDING / FACE KEYS", 290.0) { mut v =>
+            let pad: Vec<totem.FaceKey> = [
+                totem.FaceKey { key: "X", action: "select" }, totem.FaceKey { key: "O", action: "back", face: .Red }
+                totem.FaceKey { key: "T", action: "pin", face: .Green }, totem.FaceKey { key: "S", action: "clear", face: .Pink }
+            ]
+            totem.face_keys(mut v, "legend", pad, "PAD", true)
+            totem.binding(mut v, "chord", totem.Binding { input: .Chord, keys: ["CTRL", "K"], action: "FIND" })
+            v.row("faces", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                totem.binding(mut v, "x", totem.Binding { input: .Gamepad })
+                totem.binding(mut v, "t", totem.Binding { input: .Gamepad, face: .Green })
+                totem.binding(mut v, "o", totem.Binding { input: .Gamepad, face: .Red })
+                totem.binding(mut v, "s", totem.Binding { input: .Gamepad, face: .Pink })
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Gain(e) => { if s.gain.apply(e) { s.samples.push(s.gain.value) } }
+        .Level(e) => { let _ = s.level.apply(e) }
+        .Mix(e) => { let _ = s.mix.apply(e) }
+        .Seek(e) => { let _ = s.seek.apply(e) }
+        .Loop(e) => { let _ = s.loop_range.apply(e) }
+        .Move(e) => {
+            if s.pan.apply(e) {
+                s.trail.push(e.value)
+                if s.trail.len() > 12 { let _ = s.trail.remove(0) ?? e.value }
+            }
+        }
+        .Step(x) => s.step = x
+        .Source(i) => s.source = i
+        .Monitor => s.monitor = !s.monitor
+        .Kick => s.kick = !s.kick
+        .Fire => s.fires += 1
+        .Strike(k) => { if k == .Hit || k == .Tap { s.hits += 1 } }
+        .Deck(c) => {
+            match c {
+                .Back => s.seek.value = std.num.max<f64>(0.0, s.seek.value - 1.0)
+                .Forward => s.seek.value = std.num.min<f64>(60.0, s.seek.value + 1.0)
+                .Pause => s.playback = .Paused
+                .Stop => { s.playback = .Stopped; s.seek.value = 0.0 }
+                .Play => {
+                    if s.playback != .Playing { cmds.after(totem.frame(totem.FPS), .Tick) }
+                    s.playback = .Playing
+                }
+            }
+        }
+        .Say(d) => {
+            if d.submitted { s.sent = std.mem.take(mut s.message) } else { s.message = d.text.clone() }
+        }
+        .Tick => {
+            if s.playback == .Playing {
+                s.angle = totem.sweep(s.angle, totem.FPS)
+                let next = s.seek.value + 1.0 / totem.FPS.to_f64()
+                s.seek.value = if next >= 60.0 { 0.0 } else { next }
+                cmds.after(totem.frame(totem.FPS), .Tick)
+            }
+        }
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        totem.run("TOTEM", 1120.0, 900.0, "assets/fonts/DepartureMono-Regular.otf", State.demo(), draw, on)
+    }
+}

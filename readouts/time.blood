@@ -1,0 +1,320 @@
+/// Readouts of time: clocks, playheads, lanes and history.
+namespace totem
+
+/// A moment or a length of time, in seconds.
+@derive(Copy, Eq, Show)
+pub enum Clock {
+    /// Time of day, counted from midnight.
+    At(f64)
+    /// How long ago something happened.
+    Ago(f64)
+    Elapsed(f64)
+    Remaining(f64)
+}
+
+@derive(Eq, Show)
+pub struct Time {
+    /// Caption in front. `auto` names the kind instead: AT, SENT, RUN or LEFT.
+    pub label: str = ""
+    pub auto: bool = false
+    /// Hundredths, cut off and never rounded up.
+    pub fraction: bool = false
+}
+
+fn push_time(mut bits: Vec<Bit>, clock: Clock, opts: Time) {
+    let (s, name): (f64, str) = match clock {
+        .At(s) => (s, "AT"), .Ago(s) => (s, "SENT"), .Elapsed(s) => (s, "RUN"), .Remaining(s) => (s, "LEFT")
+    }
+    let caption = if opts.label.len() > 0 { opts.label.clone() } else if opts.auto { move name } else { "" }
+    if caption.len() > 0 {
+        bits.push(.Text { text: move caption, tone: .Muted })
+        bits.push(.Gap(6.0))
+    }
+    let known = std.f64.is_finite(s)
+    let all = if known { std.f64.abs(s) } else { 0.0 }
+    let whole = std.f64.floor(all)
+    let tone: Tone = if clock is .Remaining(_) { .Red } else { .Paper }
+    let text: str = if !known { "--" } else {
+        match clock {
+            .At(_) => {
+                let day = whole.to_u64() % 86400
+                let hour = Format.Padded(2).text((day / 3600).to_f64())
+                "$hour:${Format.Clock.text((day % 3600).to_f64())}"
+            }
+            .Ago(_) => Format.Plain.text(whole)
+            .Elapsed(_) => Format.Clock.text(whole)
+            .Remaining(_) => "-${Format.Clock.text(whole)}"
+        }
+    }
+    if clock is .Elapsed(_) { bits.push(.Advance) }
+    bits.push(.Text { text: move text, tone })
+    if opts.fraction && known {
+        let hundredths = std.f64.floor((all - whole) * 100.0 + 0.000001)
+        bits.push(.Text { text: ".${Format.Padded(2).text(hundredths)}", tone: .Muted })
+    }
+    if clock is .Ago(_) {
+        push_text(mut bits, "s", .Paper)
+        bits.push(.Gap(6.0))
+        push_text(mut bits, "AGO", .Pink)
+    }
+}
+
+pub fn time<Msg>(mut v: ui.View<Msg>, key: str, clock: Clock, opts: Time) {
+    let bits: Vec<Bit> = []
+    push_time(mut bits, clock, opts)
+    strip(mut v, key, bits)
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlayheadStyle { Checker, Solid, Overlay }
+
+/// The dithered wake behind a cursor on pixel `x`. It stops at the left edge.
+priv fn wake<Msg>(mut v: ui.View<Msg>, x: f32, h: f32) {
+    let w = std.num.min<f32>(24.0, std.f32.floor(x / 4.0) * 4.0)
+    screen(mut v, "wake", x + 1.0, h) { mut c => dither(mut c, x - w, 0.0, w, h, 2.0, 1, .Line) }
+}
+
+/// Cursor line with its cap.
+priv fn cursor<Msg>(mut v: ui.View<Msg>, x: f32, h: f32) {
+    px(mut v, x, 0.0, 1.0, h, .Paper)
+    px(mut v, x - 2.0, 0.0, 5.0, 3.0, .Paper)
+}
+
+priv fn now_flag<Msg>(mut v: ui.View<Msg>, x: f32) {
+    px(mut v, x, 2.0, 28.0, LINE, .Green)
+    ink(mut v, x + 2.0, 2.0, "NOW", .Ink)
+}
+
+/// Where playback is.
+pub fn playhead<Msg>(mut v: ui.View<Msg>, key: str, style: PlayheadStyle, now: bool) {
+    let over = style == .Overlay
+    let x: f32 = if over { 24.0 } else { 79.0 }
+    let (w, h): (f32, f32) = if over { (56.0, 80.0) } else { (144.0, 56.0) }
+    surface(mut v, key, w, h) { mut v =>
+        if style != .Solid { wake(mut v, x, h) }
+        surface(mut v, "marks", w, h) { mut v =>
+            cursor(mut v, x, h)
+            if !over { px(mut v, 0.0, h - 1.0, w, 1.0, .Line) }
+            if now { now_flag(mut v, x + 4.0) }
+            speak(mut v, "Playhead")
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct TimeAxis {
+    pub ticks: bool = false
+    /// Time of day in seconds from midnight.
+    pub clock: Option<f64> = .None
+}
+
+/// Elapsed time and the span in view.
+pub fn time_axis<Msg>(mut v: ui.View<Msg>, key: str, elapsed: f64, span: f64, opts: TimeAxis) {
+    let run = Format.Clock.text(elapsed)
+    let window = "${Format.Plain.text(span)}s"
+    surface(mut v, key, 180.0, 28.0) { mut v =>
+        px(mut v, 0.0, 7.0, std.num.max<f32>(43.0, width_of(run) + 3.0), LINE, .Paper)
+        ink(mut v, 2.0, 7.0, run, .Ink)
+        if opts.clock is .Some(s) {
+            let day = std.f64.floor(std.f64.abs(s)).to_u64() % 86400
+            let hour = Format.Padded(2).text((day / 3600).to_f64())
+            ink(mut v, 58.0, 7.0, "$hour:${Format.Clock.text((day % 3600).to_f64())}", .Blue)
+        }
+        ink(mut v, 180.0 - width_of(window), 7.0, window, .Muted)
+        px(mut v, 0.0, 26.0, 180.0, 2.0, .Muted)
+        if opts.ticks {
+            for i in 0..5u64 {
+                px(mut v, std.num.max<f32>(0.0, i.to_f32() * 45.0 - 1.0), 22.0, 1.0, 4.0, .Muted)
+            }
+        }
+        speak(mut v, "$run elapsed, $window in view")
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct LaneEvent {
+    pub time: f64
+    pub shape: Shape = .Square
+    /// `.None` uses the shape's own ink.
+    pub tone: Option<Tone> = .None
+    /// Secondary: hidden when the lanes are sparse.
+    pub detail: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Track { pub label: str, pub events: Vec<LaneEvent> = [] }
+
+@derive(Copy, Eq, Show)
+pub struct EventLanes { pub sparse: bool = false, pub labels: bool = true, pub playhead: Option<f64> = .None }
+
+/// Tracks of events over a window of time.
+pub fn event_lanes<Msg>(mut v: ui.View<Msg>, key: str, tracks: [Track], window: Interval, opts: EventLanes) {
+    let plot: f32 = 174.0
+    let h = tracks.len().to_f32() * 20.0
+    let r = Range { min: window.start, max: window.end }
+    v.row(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        if opts.labels {
+            surface(mut v, "labels", 26.0, h) { mut v =>
+                for i in 0..tracks.len() { ink(mut v, 0.0, i.to_f32() * 20.0 + 4.0, fit(tracks[i].label, 3), .Muted) }
+            }
+        }
+        clipped(mut v, "plot", plot, h) { mut v =>
+            for i in 0..tracks.len() {
+                let mid = i.to_f32() * 20.0 + 10.0
+                px(mut v, 0.0, mid, plot, 1.0, .Line)
+                for e in tracks[i].events {
+                    if e.time < r.min || e.time > r.max || (opts.sparse && e.detail) { continue }
+                    let y = if e.shape == .Tick { mid + 1.0 } else { mid }
+                    mark(mut v, r.pixel(e.time, plot), y, e.shape, e.tone ?? e.shape.tone())
+                }
+            }
+            if opts.playhead is .Some(at) {
+                if at >= r.min && at <= r.max {
+                    let x = r.pixel(at, plot)
+                    wake(mut v, x, h)
+                    surface(mut v, "cursor", plot, h) { mut v =>
+                        cursor(mut v, x, h)
+                        now_flag(mut v, if x + 32.0 > plot { x - 32.0 } else { x + 4.0 })
+                    }
+                }
+            }
+            speak(mut v, "${tracks.len()} tracks")
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Plot { Line, Stepped, Bars, Filled }
+
+@derive(Copy, Eq, Show)
+pub struct Sparkline {
+    pub plot: Plot = .Line
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    /// Seconds in view, written under the trace.
+    pub window: Option<f64> = .None
+    pub latest: bool = true
+    pub extrema: bool = false
+}
+
+@derive(Copy)
+priv struct Spot { x: u64 = 0, y: u64 = 0, value: f64 = 0.0 }
+
+/// The top and bottom inked row of each pixel column. Spikes survive however many samples share one.
+@derive(Copy)
+priv struct Columns { top: [u8; 165] = [47; 165], bottom: [u8; 165] = [0; 165] }
+
+@budget(max_heap_allocs: 0)
+priv fn Columns.mark(mut c: Columns, x: u64, y: u64) {
+    if x >= 165 { return }
+    let row = std.num.min<u64>(y, 46).to_u8()
+    c.top[x] = std.num.min<u8>(c.top[x], row)
+    c.bottom[x] = std.num.max<u8>(c.bottom[x], row)
+}
+
+/// Recent history. Samples that are not finite leave a gap.
+pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Sparkline) {
+    let r = Range { min: opts.min, max: opts.max }
+    let tone: Tone = match opts.plot { .Line => .Blue, .Stepped => .Green, .Bars => .Pink, .Filled => .Red }
+    let cols = Columns {}
+    let shade: [u8; 165] = [46; 165]
+    let low: Option<Spot> = .None
+    let high: Option<Spot> = .None
+    let latest: Option<Spot> = .None
+    let n = samples.len()
+    let spacing: f64 = if n > 1 { 162.0 / (n - 1).to_f64() } else { 162.0 }
+    for i in 0..n {
+        let value = samples[i]
+        if !std.f64.is_finite(value) { continue }
+        let x = if n == 1 { 163 } else { 1 + std.f64.round(i.to_f64() * spacing).to_u64() }
+        let here = Spot { x, y: std.f64.round(43.0 - r.fraction(value) * 40.0).to_u64(), value }
+        if low is .Some(s) { if value < s.value { low = .Some(here) } } else { low = .Some(here) }
+        if high is .Some(s) { if value > s.value { high = .Some(here) } } else { high = .Some(here) }
+        cols.mark(here.x, here.y)
+        if opts.plot == .Bars && spacing >= 4.0 {
+            cols.mark(here.x - 1, here.y)
+            cols.mark(here.x + 1, here.y)
+        }
+        if latest is .Some(from) {
+            match opts.plot {
+                .Bars => {}
+                .Stepped => for c in from.x + 1..=here.x { cols.mark(c, from.y) }
+                .Line | .Filled => {
+                    let slope = (here.y.to_f64() - from.y.to_f64()) / std.num.max<f64>(1.0, (here.x - from.x).to_f64())
+                    walk((from.x.to_f32(), from.y.to_f32()), (here.x.to_f32(), here.y.to_f32())) { _, px, py =>
+                        cols.mark(px.to_u64(), py.to_u64())
+                    }
+                    if opts.plot == .Filled {
+                        for c in from.x..here.x {
+                            let y = from.y.to_f64() + slope * (c - from.x).to_f64()
+                            shade[c] = std.f64.round(y + 2.0).to_u8()
+                        }
+                    }
+                }
+            }
+        }
+        latest = .Some(here)
+    }
+    v.col(key, ui.Box { w: .Fixed(165.0), gap: 5.0, align: .End }) { mut v =>
+        surface(mut v, "trace", 165.0, 47.0) { mut v =>
+            screen(mut v, "shade", 165.0, 47.0) { mut c =>
+                dashed(mut c, (0.0, 23.5), (165.0, 23.5), 1.0, 1.0, 4.0, Tone.Line.color())
+                if opts.plot == .Filled {
+                    for x in 0..165u64 {
+                        let from = shade[x].to_u64() + (shade[x].to_u64() + x) % 2
+                        if from >= 46 { continue }
+                        let cx = x.to_f32() + 0.5
+                        dashed(mut c, (cx, from.to_f32()), (cx, 46.0), 1.0, 1.0, 2.0, Tone.Red.color().with_alpha(faded(0.56)))
+                    }
+                }
+            }
+            surface(mut v, "ink", 165.0, 47.0) { mut v =>
+            let x: u64 = 0
+            while x < 165 {
+                let (top, bottom) = (cols.top[x], cols.bottom[x])
+                let end = x + 1
+                while end < 165 && cols.top[end] == top && cols.bottom[end] == bottom { end += 1 }
+                if top != 47 {
+                    let floor = if opts.plot == .Bars { 46.0 } else { bottom.to_f32() + 1.0 }
+                    px(mut v, x.to_f32(), top.to_f32(), (end - x).to_f32(), floor - top.to_f32(), tone)
+                }
+                x = end
+            }
+            if latest is .Some(s) { px(mut v, s.x.to_f32() - 1.0, s.y.to_f32() - 1.0, 3.0, 3.0, .Paper) }
+            if opts.extrema {
+                if low is .Some(s) { extreme(mut v, s, .Pink) }
+                if high is .Some(s) { extreme(mut v, s, .Green) }
+            }
+            speak(mut v, if latest is .Some(s) { "$n samples, latest ${Format.Plain.text(s.value)}" } else { "No samples" })
+            }
+        }
+        let bits: Vec<Bit> = []
+        if opts.window is .Some(s) { push_text(mut bits, "${Format.Plain.text(s)}s", .Muted) }
+        if opts.extrema {
+            if low is .Some(a) {
+                if high is .Some(b) {
+                    if bits.len() > 0 { bits.push(.Gap(8.0)) }
+                    push_text(mut bits, "L", .Pink)
+                    bits.push(.Value { text: Format.Plain.text(a.value), treatment: .Plain })
+                    bits.push(.Gap(4.0))
+                    push_text(mut bits, "H", .Green)
+                    bits.push(.Value { text: Format.Plain.text(b.value), treatment: .Plain })
+                }
+            }
+        }
+        if opts.latest {
+            if latest is .Some(s) {
+                if bits.len() > 0 { bits.push(.Gap(8.0)) }
+                bits.push(.Value { text: Format.Plain.text(s.value), treatment: .Inverse })
+            }
+        }
+        strip(mut v, "readings", bits)
+    }
+}
+
+/// A 3-pixel point with an ink halo, so it stands clear of the trace.
+priv fn extreme<Msg>(mut v: ui.View<Msg>, s: Spot, tone: Tone) {
+    let (x, y) = (s.x.to_f32(), s.y.to_f32())
+    px(mut v, x - 2.0, y - 2.0, 5.0, 5.0, .Ink)
+    px(mut v, x - 1.0, y - 1.0, 3.0, 3.0, tone)
+}

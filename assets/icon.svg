@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#7c3aed"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">BT</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512" shape-rendering="crispEdges">
+  <title>totem</title>
+  <rect width="16" height="16" fill="#07070a"/>
+  <path d="M1 1h14v6H1zM4 3v2h2V3zM10 3v2h2V3z" fill="#ecebe6" fill-rule="evenodd"/>
+  <path d="M4 8h8v3H4z" fill="#3ee0a8"/>
+  <path d="M4 12h8v3H4z" fill="#7aa8ff"/>
 </svg>

@@ -1,0 +1,25 @@
+namespace totem.gallery.gallery_tests
+
+test "a page with every component stays inside the renderer's limits" {
+    let s = totem.gallery.State.demo()
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2200.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    assert w.node_count() > 300
+    // Direct3D drops everything past 4,096 quads or strokes without an error.
+    assert sh.core.fb.quads.len() > 1000 && sh.core.fb.quads.len() < 2048
+    assert sh.core.fb.strokes.len() > 100 && sh.core.fb.strokes.len() < 2048
+}
+
+test "every dither sits on whole points" {
+    let s = totem.gallery.State.demo()
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2200.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    // `ui` snaps rectangles to pixels but not strokes, so a half point smears them at 1x.
+    assert w.slab.v.decl.canvases.len() > 10
+    for c in w.slab.v.decl.canvases {
+        let at = w.slab.shown.presented[c.node.to_u64()]
+        assert at.x == std.f32.floor(at.x) && at.y == std.f32.floor(at.y)
+    }
+}

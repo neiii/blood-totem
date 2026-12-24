@@ -1,0 +1,14 @@
+/// A window with every component, wired to one shared state.
+Package {
+    name: "totem.gallery"
+    entry: "totem.gallery.main"
+    deps: [
+        Dep { name: "totem", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "totem.gallery", include: ["gallery/*.blood"], exclude: ["gallery/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["gallery/*_tests.blood"] }
+    ]
+}
