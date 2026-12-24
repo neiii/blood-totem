@@ -4,7 +4,7 @@ Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Sign
 
 **[TOTEMui](https://github.com/iltimasd/totemui) is the work of Iltimas Doha**, who created the concept, design and components for Svelte 5. This is an unofficial community port.
 
-![All 44 components on one sheet, grouped into signals, level and state, time, plots and text](assets/gallery.png)
+![Seven instruments in motion: a fader, an encoder, an XY pad, a scope, event lanes, a transport and a trigger pad](assets/hero.gif)
 
 [Quickstart](#quickstart) · [Components](#components) · [Original Svelte demo](https://totem.iltim.as) · [Figma library](https://www.figma.com/design/tuosG9NRmJjFBGFJ4oTAMQ)
 
@@ -85,6 +85,8 @@ blood run totem.gallery.main
 Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](gallery/main.blood) uses every component, so it is a good place to copy from.
 
 ## Components
+
+![All 44 components on one sheet, grouped into signals, level and state, time, plots and text](assets/gallery.png)
 
 `blood show totem.Fader` prints a component's options, and `blood map 'totem.*' --sig` lists the whole API.
 
