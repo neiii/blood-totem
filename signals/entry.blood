@@ -1,12 +1,20 @@
 /// Signals for text and position: the text input and the XY pad.
 namespace totem
 
-/// What a text input reports: each change, then the whole text again when Enter submits it.
+/// What a text input reports: each change, then the whole text again when Enter submits it, and
+/// when keyboard focus comes or goes.
 @derive(Eq, Show)
-pub struct Draft { pub text: str, pub submitted: bool = false }
+pub struct Draft {
+    pub text: str
+    pub submitted: bool = false
+    /// Hand this back as `TextInput.focused`.
+    pub focused: bool = true
+}
 
 pub struct TextInput {
     pub disabled: bool = false
+    /// Whether the field has focus, from the last `Draft`.
+    pub focused: bool = false
     pub width: f32 = 248.0
     pub label: bool = false
     /// Tokens used, and how many there are.
@@ -20,23 +28,28 @@ pub struct TextInput {
     pub last: Option<f64> = .None
 }
 
-/// One line of text. The flag reads DRAFT while there is something to send, and LOCKED when disabled.
+/// One line of text. The flag reads DRAFT while the field is being edited, READY otherwise, and
+/// LOCKED when disabled.
 pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opts: TextInput, on: |move Draft| -> Msg) {
     column(mut v, key, 8.0) { mut v =>
-        if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Muted }]) }
-        let flag: str = if opts.disabled { "LOCKED" } else if text.len() > 0 { "DRAFT" } else { "READY" }
+        if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Muted, cell: SNUG }]) }
+        let off = opts.disabled
+        let editing = opts.focused && !off
+        let flag: str = if off { "LOCKED" } else if editing { "DRAFT" } else { "READY" }
         let flag_w = width_of(flag)
-        control(mut v, "field", opts.width, 35.0, opts.disabled) { mut v =>
-            if opts.disabled {
+        control(mut v, "field", opts.width, 35.0) { mut v =>
+            if off {
                 surface(mut v, "locked", opts.width, 35.0) { mut v =>
                     px(mut v, 0.0, 0.0, opts.width, 35.0, .Ink)
-                    outline(mut v, 0.0, 0.0, opts.width, 35.0, .Line)
-                    ink(mut v, 11.0, 11.0, fit(text, ((opts.width - 34.0 - flag_w) / CELL).to_u64()), .Paper)
+                    frame_in(mut v, 0.0, 0.0, opts.width, 35.0, .Line, true)
+                    ink_in(mut v, 11.0, 11.5, fit(text, ((opts.width - 34.0 - flag_w) / CELL).to_u64()), Tone.Paper.shade(true), CELL)
                     speak(mut v, text)
                 }
             } else {
                 let style = v.style(ui.Style {
-                    bg: .Some((if text.len() > 0 { Tone.Panel } else { Tone.Ink }).color())
+                    bg: .Some((if editing { Tone.Panel } else { Tone.Ink }).color())
+                    hover_bg: .Some(Tone.Panel.color())
+                    pressed_bg: .Some(Tone.Panel.color())
                     border_w: 1.0
                     border: .Some(Tone.Line.color())
                     hover_border: .Some(Tone.Muted.color())
@@ -44,16 +57,22 @@ pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opt
                     // An empty field shows its label as the placeholder.
                     color: .Some((if text.len() > 0 { Tone.Paper } else { Tone.Muted }).color())
                     caret_ink: .Some(Tone.Blue.color())
-                    pad: ui.Insets { left: 11.0, top: 11.0, right: flag_w + 23.0, bottom: 11.0 }
-                    font: font(11.0)
+                    pad: ui.Insets { left: 11.0, top: 11.5, right: flag_w + 23.0, bottom: 10.5 }
+                    font: ui.Font.sized(11.0, FIELD_FACE)
                 })
                 v.field("input", label, text, ui.FieldSpec { w: .Fill, h: .Fill, style }) { move t => on(Draft { text: move t }) }
                 v.on_input { move ev =>
-                    if plain_key(ev) is .Some(.Enter) { .Send(on(Draft { text: text.clone(), submitted: true })) } else { .Pass }
+                    if plain_key(ev) is .Some(.Enter) { return .Send(on(Draft { text: text.clone(), submitted: true })) }
+                    match ev.kind {
+                        .Focus => .Send(on(Draft { text: text.clone() }))
+                        .Blur => .Send(on(Draft { text: text.clone(), focused: false }))
+                        _ => .Pass
+                    }
                 }
             }
             surface(mut v, "flag", opts.width, 35.0) { mut v =>
-                ink(mut v, opts.width - 11.0 - flag_w, 11.0, flag, if opts.disabled { .Muted } else if text.len() > 0 { .Pink } else { .Blue })
+                let tone: Tone = if off { .Muted } else if editing { .Pink } else { .Blue }
+                ink_in(mut v, opts.width - 11.0 - flag_w, 12.0, flag, tone.shade(off), CELL)
             }
             v.decorative()
         }
@@ -64,21 +83,21 @@ pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opt
 priv fn text_tail<Msg>(mut v: ui.View<Msg>, opts: TextInput) {
     if opts.tokens is .Some(t) {
         strip(mut v, "tokens", [
-            .Value { text: "${t.0}", treatment: .Plain }, .Text { text: "/", tone: .Muted }
-            .Value { text: "${t.1}", treatment: .Plain }, .Gap(6.0), .Text { text: "TOK", tone: .Muted }
+            .Value { text: "${t.0}", treatment: .Plain }, .Gap(2.0), .Text { text: "/", tone: .Muted }, .Gap(2.0)
+            .Value { text: "${t.1}", treatment: .Plain }, .Gap(6.0), .Text { text: "TOK", tone: .Muted, cell: SNUG }
         ])
     }
     if opts.budget is .Some(used) { meter(mut v, "budget", used, Meter { scale: false }) }
     if opts.mode.len() > 0 {
-        strip(mut v, "mode", [.Text { text: "MODE", tone: .Muted }, .Gap(6.0), .Text { text: opts.mode.clone(), tone: .Green }])
+        strip(mut v, "mode", [.Text { text: "MODE", tone: .Muted, cell: SNUG }, .Gap(6.0), .Text { text: opts.mode.clone(), tone: .Green, cell: SNUG }])
     }
     if opts.target.len() > 0 {
-        strip(mut v, "target", [.Text { text: "TO", tone: .Muted }, .Gap(6.0), .Text { text: opts.target.clone(), tone: .Paper }])
+        strip(mut v, "target", [.Text { text: "TO", tone: .Muted, cell: SNUG }, .Gap(6.0), .Text { text: opts.target.clone(), tone: .Paper, cell: SNUG }])
     }
     if opts.shortcut is .Some(b) { binding(mut v, "shortcut", b) }
     if opts.last is .Some(s) {
         let bits: Vec<Bit> = []
-        push_time(mut bits, .Elapsed(s), Time { label: "SENT" })
+        push_time_in(mut bits, .Elapsed(s), Time { label: "SENT" }, SNUG)
         strip(mut v, "last", bits)
     }
 }
@@ -96,71 +115,84 @@ pub struct XYPad {
     pub binding: Option<Binding> = .None
 }
 
-/// Sets two values at once. Arrow keys move one step on an axis, with Shift ten.
+/// Sets two values at once. Tab reaches each axis on its own, and arrows move the one in focus.
 pub fn xy_pad<Msg>(mut v: ui.View<Msg>, key: str, label: str, setting: Setting<Point>, opts: XYPad, on: |Edit<Point>| -> Msg) {
     let now = Point { x: opts.x.snap(setting.value.x), y: opts.y.snap(setting.value.y) }
+    let (x_name, y_name): (str, str) = if opts.axes is .Some(names) { (names.0.clone(), names.1.clone()) } else { ("X", "Y") }
     column(mut v, key, 6.0) { mut v =>
-        if opts.axes is .Some(names) {
-            strip(mut v, "axes", [.Text { text: names.0.clone(), tone: .Blue }, .Gap(16.0), .Text { text: names.1.clone(), tone: .Pink }])
+        if opts.axes.is_some() {
+            strip(mut v, "axes", [.Text { text: x_name.clone(), tone: .Blue }, .Gap(16.0), .Text { text: y_name.clone(), tone: .Pink }])
         }
-        control(mut v, "control", PLOT, PLOT, opts.disabled) { mut v =>
+        window(mut v, "control", PLOT, PLOT) { mut v =>
+            let active = setting.is_active()
+            faces(mut v, opts.disabled, active) { mut v, when => pad_plot(mut v, now, opts, when) }
             if !opts.disabled {
-                hit(mut v, label, on(Edit { value: now, phase: .Commit }))
-                v.describe(0, spot(now))
-                v.on_drag { ev =>
-                    let fx = ((ev.x - ev.rect.x) / PLOT).to_f64()
-                    let fy = (1.0 - (ev.y - ev.rect.y) / PLOT).to_f64()
-                    .Some(on(Edit { value: Point { x: opts.x.at(fx), y: opts.y.at(fy) }, phase: phase_of(ev.kind) }))
+                let ring: Option<Tone> = if active { .None } else { .Some(.Blue) }
+                v.stack("x", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    hit(mut v, "$label $x_name", ring, false, on(Edit { value: Point { x: opts.x.snap(now.x + opts.x.step), y: now.y }, phase: .Commit }))
+                    v.describe(0, Format.Plain.text(now.x))
+                    axis_keys(mut v, setting, now, opts, false, on)
                 }
-                v.on_input { move ev =>
-                    match nudge(now, opts.x, opts.y, ev) { .Some(value) => .Send(on(Edit { value, phase: .Commit })), .None => .Pass }
+                // Both axes cover the pad. The second is on top and takes every drag.
+                v.stack("y", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    hit(mut v, "$label $y_name", ring, false, on(Edit { value: Point { x: now.x, y: opts.y.snap(now.y + opts.y.step) }, phase: .Commit }))
+                    v.describe(0, Format.Plain.text(now.y))
+                    let (x, y) = (opts.x, opts.y)
+                    v.on_drag { ev =>
+                        let fx = (ev.x.to_f64() - ev.rect.x.to_f64()) / PLOT.to_f64()
+                        let fy = 1.0 - (ev.y.to_f64() - ev.rect.y.to_f64()) / PLOT.to_f64()
+                        .Some(on(drag_edit(ev.kind, if ev.kind == .Cancel { now } else { Point { x: x.at(fx), y: y.at(fy) } })))
+                    }
+                    axis_keys(mut v, setting, now, opts, true, on)
                 }
+                // The point stays above the focus outline at the edges.
+                surface(mut v, "point", PLOT, PLOT) { mut v =>
+                    let at = project(now, opts.x, opts.y)
+                    px(mut v, at.0 - 2.0, at.1 - 2.0, 4.0, 4.0, .Paper)
+                }
+                v.decorative()
             }
-            pad_layers(mut v, now, opts)
         }
         if opts.coordinates { strip(mut v, "coordinates", pair("", now, .Cartesian)) }
         if opts.binding is .Some(b) { binding(mut v, "binding", b) }
     }
 }
 
-/// Where an arrow key takes the pad, or `.None` for any other key.
-@budget(max_heap_allocs: 0)
-priv fn nudge(now: Point, x: Range, y: Range, ev: ui.InputEvent) -> Option<Point> {
-    let .Key { key, .. } = ev.kind else { return .None }
-    if ev.mods != (ui.Mods { shift: ev.mods.shift }) { return .None }
-    let steps = if ev.mods.shift { 10.0 } else { 1.0 }
-    match key {
-        .Right => .Some(Point { x: x.snap(now.x + steps * x.step), y: now.y })
-        .Left => .Some(Point { x: x.snap(now.x - steps * x.step), y: now.y })
-        .Up => .Some(Point { x: now.x, y: y.snap(now.y + steps * y.step) })
-        .Down => .Some(Point { x: now.x, y: y.snap(now.y - steps * y.step) })
-        _ => .None
+priv fn axis_keys<Msg>(mut v: ui.View<Msg>, setting: Setting<Point>, now: Point, opts: XYPad, up: bool, on: |Edit<Point>| -> Msg) {
+    v.on_input { move ev =>
+        let r = if up { opts.y } else { opts.x }
+        let edit = key_edit(setting, now, ev, .None) { key =>
+            match slide(r, if up { now.y } else { now.x }, page_of(r), key) {
+                .Some(to) => .Some(if up { Point { x: now.x, y: to } } else { Point { x: to, y: now.y } })
+                .None => .None
+            }
+        }
+        match edit {
+            .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass
+        }
     }
-}
-
-priv fn pad_layers<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad) {
-    layer(mut v, "idle", .Idle) { mut v => pad_plot(mut v, now, opts, .Idle) }
-    if opts.disabled { return }
-    layer(mut v, "hover", .Hover) { mut v => pad_plot(mut v, now, opts, .Hover) }
-    layer(mut v, "press", .Press) { mut v => pad_plot(mut v, now, opts, .Press) }
 }
 
 priv fn pad_plot<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad, when: When) {
     if when == .Hover { px(mut v, 0.0, 0.0, PLOT, PLOT, .Panel) }
-    if opts.grid { dot_grid(mut v) }
+    if opts.grid { dot_grid(mut v, opts.disabled) }
     surface(mut v, "marks", PLOT, PLOT) { mut v => pad_marks(mut v, now, opts, when) }
 }
 
 priv fn pad_marks<Msg>(mut v: ui.View<Msg>, now: Point, opts: XYPad, when: When) {
-    px(mut v, 1.0, 64.0, 126.0, 1.0, .Line)
-    px(mut v, 64.0, 1.0, 1.0, 126.0, .Line)
-    if opts.grid { grid_marks(mut v, Grid {}) }
+    let off = opts.disabled
+    dab(mut v, 1.0, 64.0, 126.0, 1.0, .Line, off)
+    dab(mut v, 64.0, 1.0, 1.0, 126.0, .Line, off)
+    if opts.grid { grid_marks(mut v, Grid {}, off) }
     if opts.trail is .Some(points) {
-        trail_marks(mut v, points, MovementTrail { x: opts.x, y: opts.y, points: false })
+        // The trail runs up to where the point is now.
+        let path: Vec<Point> = [p for p in points]
+        if path.len() == 0 || path[path.len() - 1] != now { path.push(now) }
+        trail_marks(mut v, path, MovementTrail { x: opts.x, y: opts.y, points: false }, off)
     }
-    outline(mut v, 0.0, 0.0, PLOT, PLOT, if when == .Hover { .Muted } else { .Line })
+    frame_in(mut v, 0.0, 0.0, PLOT, PLOT, if when == .Hover { .Muted } else { .Line }, off)
     let at = project(now, opts.x, opts.y)
     if when == .Press { px(mut v, at.0 - 4.0, at.1 - 4.0, 8.0, 8.0, .Blue) }
-    px(mut v, at.0 - 2.0, at.1 - 2.0, 4.0, 4.0, .Paper)
-    if when != .Idle { sprite(mut v, at.0 - 6.0, at.1 - 6.0, totem.art.GRIP, .Blue) }
+    dab(mut v, at.0 - 2.0, at.1 - 2.0, 4.0, 4.0, .Paper, off)
+    if when == .Hover || when == .Press { sprite(mut v, at.0 - 6.0, at.1 - 6.0, totem.art.GRIP, .Blue) }
 }

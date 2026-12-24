@@ -61,7 +61,23 @@ fn flow_runs(runs: [Run], cols: u64) -> (Vec<Piece>, u64) {
             }
         }
     }
-    (move out, row + 1)
+    // A line break at the very end doesn't open another line.
+    let ends = runs.len() > 0 && runs[runs.len() - 1].text.ends_with("\n")
+    (move out, if ends && row > 0 { row } else { row + 1 })
+}
+
+/// Top of each row, and the height of them all. An empty line is only as tall as the space
+/// between paragraphs.
+priv fn row_tops(pieces: Vec<Piece>, rows: u64, line_h: f32, blank_h: f32) -> (Vec<f32>, f32) {
+    let full: Vec<bool> = [false for _ in 0..rows]
+    for p in pieces { if p.row < rows { full[p.row] = true } }
+    let tops: Vec<f32> = []
+    let y: f32 = 0.0
+    for r in 0..rows {
+        tops.push(y)
+        y += if full[r] || r == 0 { line_h } else { blank_h }
+    }
+    (move tops, y)
 }
 
 pub fn chat_output<Msg>(mut v: ui.View<Msg>, key: str, runs: [Run], opts: ChatOutput) {
@@ -87,31 +103,32 @@ pub fn chat_output<Msg>(mut v: ui.View<Msg>, key: str, runs: [Run], opts: ChatOu
                 if opts.time is .Some(s) {
                     let text = Format.Clock.text(s)
                     right -= width_of(text)
-                    ink(mut v, right, 1.0, text, .Muted)
+                    ink(mut v, right, 2.0, text, .Muted)
                     right -= 10.0
                 }
                 px(mut v, left, 7.0, right - left, 1.0, .Line)
                 speak(mut v, opts.header)
             }
         }
-        surface(mut v, "response", inner, rows.to_f32() * line_h) { mut v =>
+        let (tops, height) = row_tops(pieces, rows, line_h, gap)
+        surface(mut v, "response", inner, height) { mut v =>
             let all: str = ""
             for r in runs { all.push(r.text) }
             for p in pieces {
                 let x = p.col.to_f32() * cell_w
-                let y = p.row.to_f32() * line_h + (line_h - block_h) / 2.0
+                let y = tops[p.row] + (line_h - block_h) / 2.0
                 let tone: Tone = .Paper
                 if p.face is .Some(face) {
                     match opts.highlight {
                         .Marker => {
-                            px(mut v, x, std.f32.floor(y) - 1.0, std.text.str_width(p.text).to_f32() * cell_w, block_h, face.tone())
+                            px(mut v, x, y - 1.0, std.text.str_width(p.text).to_f32() * cell_w, block_h, face.tone())
                             tone = .Ink
                         }
                         .Ink => tone = face.tone()
                         .Off => {}
                     }
                 }
-                glyphs(mut v, x, y, p.text, tone, size, cell_w, block_h)
+                glyphs(mut v, x, y, p.text, tone.color(), size, cell_w, block_h)
             }
             speak(mut v, all)
         }

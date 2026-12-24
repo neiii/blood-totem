@@ -9,8 +9,11 @@ pub const LINE: f32 = 13.0
 pub const TRACK: f32 = 181.0
 /// Side of every two-axis plot.
 pub const PLOT: f32 = 128.0
-/// The original dims to 44%. `ui` blends in linear light, where the same grey takes 18%.
-const DISABLED_OPACITY: f32 = 0.18
+/// Tighter cells the original sets some captions in: 0.75 and 0.875 points of tracking.
+const SNUG: f32 = 7.75
+const TIGHT: f32 = 7.875
+/// How much ink a disabled control keeps.
+priv const DISABLED: f32 = 0.44
 priv const ZERO: std.text.Char = std.text.Char('0')
 
 /// The kit's inks. Components take a `Tone`, never a raw color.
@@ -18,8 +21,11 @@ priv const ZERO: std.text.Char = std.text.Char('0')
 pub enum Tone { Paper, Muted, Line, Panel, Ink, Blue, Green, Red, Pink }
 
 @budget(max_heap_allocs: 0)
-pub fn Tone.color(t: Tone) -> ui.Color {
-    let rgb: u32 = match t {
+pub fn Tone.color(t: Tone) -> ui.Color { ui.Color.from_rgb(t.rgb(), 1.0) }
+
+@budget(max_heap_allocs: 0)
+priv fn Tone.rgb(t: Tone) -> u32 {
+    match t {
         .Paper => 0xecebe6
         .Muted => 0x8a8a92
         .Line => 0x3c3c44
@@ -30,7 +36,26 @@ pub fn Tone.color(t: Tone) -> ui.Color {
         .Red => 0xff5c5c
         .Pink => 0xf08ccc
     }
-    ui.Color.from_rgb(rgb, 1.0)
+}
+
+/// The tone as an enabled or disabled control draws it. A disabled control is 44% ink over the
+/// kit's ground, mixed here so that overlapping shapes don't show through each other.
+@budget(max_heap_allocs: 0)
+fn Tone.shade(t: Tone, off: bool) -> ui.Color { t.on_ground(if off { DISABLED } else { 1.0 }) }
+
+/// `amount` of the tone over the kit's ground, blended in sRGB as a browser does.
+@budget(max_heap_allocs: 0)
+fn Tone.on_ground(t: Tone, amount: f32) -> ui.Color {
+    if amount >= 1.0 { return t.color() }
+    let ink = t.rgb()
+    let ground = Tone.Ink.rgb()
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let a = ((ink >> shift) & 255).to_f32()
+        let b = ((ground >> shift) & 255).to_f32()
+        out |= std.f32.round(b + (a - b) * ui.clamp01(amount)).to_u32() << shift
+    }
+    ui.Color.from_rgb(out, 1.0)
 }
 
 /// Controller face-button color. On a gamepad: cross, triangle, circle, square.
@@ -117,7 +142,9 @@ pub fn Range.snap(r: Range, x: f64) -> f64 {
     if !(s > 0.0) || std.f64.is_nan(x) || x <= r.min { return r.min }
     if x >= r.max { return r.max }
     if !(r.step > 0.0) || !std.f64.is_finite(r.step) { return tidy(x) }
-    let i = std.f64.round((x - r.min) / r.step + 0.0000001)
+    // Rounding up a hair undoes binary noise just below a half, as in the original.
+    let hair = std.num.min<f64>(0.0000001, 8.0 * 0.0000000000000002220446049250313 * (s / r.step))
+    let i = std.f64.round((x - r.min) / r.step + hair)
     std.num.min<f64>(tidy(r.min + r.step * i), r.max)
 }
 
@@ -149,34 +176,63 @@ pub fn project(p: Point, x: Range, y: Range) -> (f32, f32) {
     (px.to_f32(), py.to_f32())
 }
 
+/// What a gesture holds on to. Signals set it, and `Setting.apply` carries it between edits.
+@derive(Copy, Eq, Show)
+enum Grip {
+    None
+    /// A drag just began.
+    Start
+    Pointer
+    /// The lower or upper handle of a range, once a drag has picked one.
+    Low
+    High
+    Keys
+    /// Escape was pressed. The rest of the gesture does nothing.
+    Off
+}
+
 /// Where an edit is in its life: moving, let go, or called off.
 @derive(Copy, Eq, Show)
 pub enum Phase { Live, Commit, Cancel }
 
-/// What a Signal reports. Drags send `.Live` while moving, then `.Commit` or `.Cancel`; a key press
-/// sends one `.Commit`.
+/// What a Signal reports. Drags and held keys send `.Live` while the value moves, then one `.Commit`
+/// on release. Escape sends `.Cancel`.
 @derive(Copy, Eq, Show)
-pub struct Edit<T> { pub value: T, pub phase: Phase = .Live }
+pub struct Edit<T> { pub value: T, pub phase: Phase = .Live, grip: Grip = .Pointer }
 
-/// The state behind a continuous Signal: its value, and where the current drag started.
+/// The state behind a continuous Signal: its value, and where the current drag or key press started.
 @derive(Copy, Eq, Show)
-pub struct Setting<T> { pub value: T, pub held: Option<T> = .None }
+pub struct Setting<T> { pub value: T, pub held: Option<T> = .None, grip: Grip = .None }
 
 @budget(max_heap_allocs: 0)
 pub fn Setting.at<T: std.Copy>(value: T) -> Setting<T> { Setting { value } }
 
 /// Applies an edit and returns true when it commits a new value. Cancelling restores the value
-/// from before the drag.
+/// from before the gesture, and the rest of that gesture is ignored.
 @budget(max_heap_allocs: 0)
 pub fn Setting.apply<T: std.Copy + std.Eq>(mut s: Setting<T>, e: Edit<T>) -> bool {
     let start = s.held ?? s.value
+    let off = s.grip == .Off && e.grip != .Start
     match e.phase {
-        .Live => { s.held = .Some(start); s.value = e.value; false }
-        .Commit => { s.held = .None; s.value = e.value; e.value != start }
-        .Cancel => { s.held = .None; s.value = start; false }
+        .Live => {
+            if off { return false }
+            s.held = .Some(start)
+            s.value = e.value
+            s.grip = e.grip
+            false
+        }
+        .Commit => {
+            // The last handle stays noted, so arrow keys after a drag move the same one.
+            s.grip = if e.grip == .Low || e.grip == .High { e.grip } else { .None }
+            if off { return false }
+            s.held = .None
+            s.value = e.value
+            e.value != start
+        }
+        .Cancel => { s.held = .None; s.value = start; s.grip = e.grip; false }
     }
 }
 
-/// True while a drag is in progress.
+/// True while a drag or a key press is in progress.
 @budget(max_heap_allocs: 0)
 pub fn Setting.is_active<T: std.Copy>(s: Setting<T>) -> bool { s.held.is_some() }

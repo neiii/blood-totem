@@ -21,13 +21,16 @@ pub struct Time {
     pub fraction: bool = false
 }
 
-fn push_time(mut bits: Vec<Bit>, clock: Clock, opts: Time) {
+fn push_time(mut bits: Vec<Bit>, clock: Clock, opts: Time) { push_time_in(mut bits, clock, opts, CELL) }
+
+/// `push_time` with the caption in cells of its own width.
+priv fn push_time_in(mut bits: Vec<Bit>, clock: Clock, opts: Time, caption_cell: f32) {
     let (s, name): (f64, str) = match clock {
         .At(s) => (s, "AT"), .Ago(s) => (s, "SENT"), .Elapsed(s) => (s, "RUN"), .Remaining(s) => (s, "LEFT")
     }
     let caption = if opts.label.len() > 0 { opts.label.clone() } else if opts.auto { move name } else { "" }
     if caption.len() > 0 {
-        bits.push(.Text { text: move caption, tone: .Muted })
+        bits.push(.Text { text: move caption, tone: .Muted, cell: caption_cell })
         bits.push(.Gap(6.0))
     }
     let known = std.f64.is_finite(s)
@@ -69,20 +72,21 @@ pub fn time<Msg>(mut v: ui.View<Msg>, key: str, clock: Clock, opts: Time) {
 pub enum PlayheadStyle { Checker, Solid, Overlay }
 
 /// The dithered wake behind a cursor on pixel `x`. It stops at the left edge.
-priv fn wake<Msg>(mut v: ui.View<Msg>, x: f32, h: f32) {
+priv fn wake<Msg>(mut v: ui.View<Msg>, x: f32, h: f32, off: bool) {
+    let ink = Tone.Line.shade(off)
     let w = std.num.min<f32>(24.0, std.f32.floor(x / 4.0) * 4.0)
-    screen(mut v, "wake", x + 1.0, h) { mut c => dither(mut c, x - w, 0.0, w, h, 2.0, 1, .Line) }
+    screen(mut v, "wake", x + 1.0, h) { mut c => dither(mut c, x - w, 0.0, w, h, 2.0, 1, ink) }
 }
 
 /// Cursor line with its cap.
-priv fn cursor<Msg>(mut v: ui.View<Msg>, x: f32, h: f32) {
-    px(mut v, x, 0.0, 1.0, h, .Paper)
-    px(mut v, x - 2.0, 0.0, 5.0, 3.0, .Paper)
+priv fn cursor<Msg>(mut v: ui.View<Msg>, x: f32, h: f32, off: bool) {
+    dab(mut v, x, 0.0, 1.0, h, .Paper, off)
+    dab(mut v, x - 2.0, 0.0, 5.0, 3.0, .Paper, off)
 }
 
-priv fn now_flag<Msg>(mut v: ui.View<Msg>, x: f32) {
+priv fn now_flag<Msg>(mut v: ui.View<Msg>, x: f32, cell: f32) {
     px(mut v, x, 2.0, 28.0, LINE, .Green)
-    ink(mut v, x + 2.0, 2.0, "NOW", .Ink)
+    ink_in(mut v, x + 2.0, 2.0, "NOW", Tone.Ink.color(), cell)
 }
 
 /// Where playback is.
@@ -91,11 +95,11 @@ pub fn playhead<Msg>(mut v: ui.View<Msg>, key: str, style: PlayheadStyle, now: b
     let x: f32 = if over { 24.0 } else { 79.0 }
     let (w, h): (f32, f32) = if over { (56.0, 80.0) } else { (144.0, 56.0) }
     surface(mut v, key, w, h) { mut v =>
-        if style != .Solid { wake(mut v, x, h) }
+        if style != .Solid { wake(mut v, x, h, false) }
         surface(mut v, "marks", w, h) { mut v =>
-            cursor(mut v, x, h)
+            cursor(mut v, x, h, false)
             if !over { px(mut v, 0.0, h - 1.0, w, 1.0, .Line) }
-            if now { now_flag(mut v, x + 4.0) }
+            if now { now_flag(mut v, x + 4.0, if over { TIGHT } else { CELL }) }
             speak(mut v, "Playhead")
         }
     }
@@ -113,8 +117,8 @@ pub fn time_axis<Msg>(mut v: ui.View<Msg>, key: str, elapsed: f64, span: f64, op
     let run = Format.Clock.text(elapsed)
     let window = "${Format.Plain.text(span)}s"
     surface(mut v, key, 180.0, 28.0) { mut v =>
-        px(mut v, 0.0, 7.0, std.num.max<f32>(43.0, width_of(run) + 3.0), LINE, .Paper)
-        ink(mut v, 2.0, 7.0, run, .Ink)
+        px(mut v, 0.0, 7.0, std.num.max<f32>(43.0, tight_width(run) + 3.0), LINE, .Paper)
+        tight(mut v, 2.0, 7.0, run, .Ink)
         if opts.clock is .Some(s) {
             let day = std.f64.floor(std.f64.abs(s)).to_u64() % 86400
             let hour = Format.Padded(2).text((day / 3600).to_f64())
@@ -152,10 +156,10 @@ pub fn event_lanes<Msg>(mut v: ui.View<Msg>, key: str, tracks: [Track], window: 
     let plot: f32 = 174.0
     let h = tracks.len().to_f32() * 20.0
     let r = Range { min: window.start, max: window.end }
-    v.row(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+    v.row(key, ui.Box { w: .Hug }) { mut v =>
         if opts.labels {
-            surface(mut v, "labels", 26.0, h) { mut v =>
-                for i in 0..tracks.len() { ink(mut v, 0.0, i.to_f32() * 20.0 + 4.0, fit(tracks[i].label, 3), .Muted) }
+            clipped(mut v, "labels", 26.0, h) { mut v =>
+                for i in 0..tracks.len() { tight(mut v, 0.0, i.to_f32() * 20.0 + 4.0, tracks[i].label, .Muted) }
             }
         }
         clipped(mut v, "plot", plot, h) { mut v =>
@@ -171,10 +175,10 @@ pub fn event_lanes<Msg>(mut v: ui.View<Msg>, key: str, tracks: [Track], window: 
             if opts.playhead is .Some(at) {
                 if at >= r.min && at <= r.max {
                     let x = r.pixel(at, plot)
-                    wake(mut v, x, h)
+                    wake(mut v, x, h, false)
                     surface(mut v, "cursor", plot, h) { mut v =>
-                        cursor(mut v, x, h)
-                        now_flag(mut v, if x + 32.0 > plot { x - 32.0 } else { x + 4.0 })
+                        cursor(mut v, x, h, false)
+                        now_flag(mut v, if x + 32.0 > plot { x - 32.0 } else { x + 4.0 }, TIGHT)
                     }
                 }
             }
@@ -241,8 +245,13 @@ pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Spark
                 .Stepped => for c in from.x + 1..=here.x { cols.mark(c, from.y) }
                 .Line | .Filled => {
                     let slope = (here.y.to_f64() - from.y.to_f64()) / std.num.max<f64>(1.0, (here.x - from.x).to_f64())
-                    walk((from.x.to_f32(), from.y.to_f32()), (here.x.to_f32(), here.y.to_f32())) { _, px, py =>
-                        cols.mark(px.to_u64(), py.to_u64())
+                    // Rounds along the longer axis, breaking ties toward the next point.
+                    let (dx, dy) = (here.x.to_f64() - from.x.to_f64(), here.y.to_f64() - from.y.to_f64())
+                    let steps = std.num.max<f64>(dx, std.f64.abs(dy))
+                    for j in 1..steps.to_u64() {
+                        let t = j.to_f64()
+                        let rise = std.f64.round(t * std.f64.abs(dy) / steps)
+                        cols.mark((from.x.to_f64() + std.f64.round(t * dx / steps)).to_u64(), (from.y.to_f64() + (if dy < 0.0 { -rise } else { rise })).to_u64())
                     }
                     if opts.plot == .Filled {
                         for c in from.x..here.x {
@@ -255,7 +264,7 @@ pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Spark
         }
         latest = .Some(here)
     }
-    v.col(key, ui.Box { w: .Fixed(165.0), gap: 5.0, align: .End }) { mut v =>
+    v.col(key, ui.Box { w: .Fixed(165.0), gap: 6.0 }) { mut v =>
         surface(mut v, "trace", 165.0, 47.0) { mut v =>
             screen(mut v, "shade", 165.0, 47.0) { mut c =>
                 dashed(mut c, (0.0, 23.5), (165.0, 23.5), 1.0, 1.0, 4.0, Tone.Line.color())
@@ -264,7 +273,7 @@ pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Spark
                         let from = shade[x].to_u64() + (shade[x].to_u64() + x) % 2
                         if from >= 46 { continue }
                         let cx = x.to_f32() + 0.5
-                        dashed(mut c, (cx, from.to_f32()), (cx, 46.0), 1.0, 1.0, 2.0, Tone.Red.color().with_alpha(faded(0.56)))
+                        dashed(mut c, (cx, from.to_f32()), (cx, 46.0), 1.0, 1.0, 2.0, Tone.Red.on_ground(0.56))
                     }
                 }
             }
@@ -288,27 +297,24 @@ pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Spark
             speak(mut v, if latest is .Some(s) { "$n samples, latest ${Format.Plain.text(s.value)}" } else { "No samples" })
             }
         }
-        let bits: Vec<Bit> = []
-        if opts.window is .Some(s) { push_text(mut bits, "${Format.Plain.text(s)}s", .Muted) }
+        let parts: Vec<Part> = []
+        if opts.window is .Some(s) { parts.push(.Strip([.Text { text: "${Format.Plain.text(s)}s", tone: .Muted }])) }
         if opts.extrema {
             if low is .Some(a) {
                 if high is .Some(b) {
-                    if bits.len() > 0 { bits.push(.Gap(8.0)) }
-                    push_text(mut bits, "L", .Pink)
-                    bits.push(.Value { text: Format.Plain.text(a.value), treatment: .Plain })
-                    bits.push(.Gap(4.0))
-                    push_text(mut bits, "H", .Green)
-                    bits.push(.Value { text: Format.Plain.text(b.value), treatment: .Plain })
+                    parts.push(.Strip([
+                        .Text { text: "L", tone: .Pink }, .Gap(4.0), .Value { text: Format.Plain.text(a.value), treatment: .Plain }, .Gap(4.0)
+                        .Text { text: "H", tone: .Green }, .Gap(4.0), .Value { text: Format.Plain.text(b.value), treatment: .Plain }
+                    ]))
                 }
             }
         }
         if opts.latest {
             if latest is .Some(s) {
-                if bits.len() > 0 { bits.push(.Gap(8.0)) }
-                bits.push(.Value { text: Format.Plain.text(s.value), treatment: .Inverse })
+                parts.push(.Strip([.Value { text: Format.Plain.text(s.value), treatment: .Inverse }]))
             }
         }
-        strip(mut v, "readings", bits)
+        flow(mut v, "readings", 165.0, parts, 8.0, 6.0, .End)
     }
 }
 

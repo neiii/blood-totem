@@ -172,6 +172,10 @@ def emit(assets):
             pixels = {(x - cx, y - cy): ink for (x, y), ink in pixels.items()
                       if 0 <= x - cx < cw and 0 <= y - cy < ch}
         if name == "ROTOR":
+            needle = runs(c for c, i in pixels.items() if i == PINK)
+            body = ", ".join(f"[{x}, {y}, {w}, {h}]" for x, y, w, h in needle)
+            print(f"/// The needle as `{asset}.svg` has it drawn, at 72%. Elsewhere code draws it.")
+            print(f"pub const ROTOR_NEEDLE: [[u8; 4]; {len(needle)}] = [{body}]")
             # The needle turns, so code draws it. Its pixels here belong to the face.
             pixels = {c: PANEL if i == PINK else i for c, i in pixels.items()}
         inks = list(dict.fromkeys(pixels.values()))

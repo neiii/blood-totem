@@ -35,6 +35,7 @@ pub struct State {
     pub hits: u64 = 0
     pub playback: totem.Playback = .Paused
     pub message: str = ""
+    pub editing: bool = false
     pub sent: str = ""
     pub angle: f64 = 45.0
     pub trail: Vec<totem.Point> = []
@@ -166,6 +167,7 @@ fn signals(s: State, mut v: ui.View<Msg>) {
     }
     cell(mut v, "TEXT INPUT", 260.0) { mut v =>
         totem.text_input(mut v, "say", "Message", s.message, totem.TextInput {
+            focused: s.editing
             label: true, tokens: .Some((s.message.len(), 100)), target: "TOTEM", mode: "DRAFT"
             shortcut: key("ENTER", .Blue)
         }) { move d => .Say(move d) }
@@ -331,6 +333,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .Say(d) => {
+            s.editing = d.focused
             if d.submitted { s.sent = std.mem.take(mut s.message) } else { s.message = d.text.clone() }
         }
         .Tick => {

@@ -23,7 +23,7 @@ test "chat text wraps at spaces, keeps newlines and splits long words" {
 
 test "text is cut to its cell count" {
     assert totem.fit("KICK 03", 7) == "KICK 03"
-    assert totem.fit("SNARE DRUM", 6) == "SNAR.."
+    assert totem.fit("SNARE DRUM", 6) == "SNARE…"
     assert totem.width_of("GAIN") == 32.0
     assert totem.width_of("音") == 16.0
 }

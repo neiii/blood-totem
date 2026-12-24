@@ -29,28 +29,31 @@ pub fn Shape.size(s: Shape) -> (f32, f32) {
     }
 }
 
-/// Paints a shape centred on a pixel of the open surface.
-pub fn mark<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, shape: Shape, tone: Tone) {
+/// Paints a shape centred on a point of the open surface. Shapes an odd number of points across land
+/// on half points.
+pub fn mark<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, shape: Shape, tone: Tone) { mark_in(mut v, cx, cy, shape, tone, false) }
+
+priv fn mark_in<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, shape: Shape, tone: Tone, off: bool) {
     let (w, h) = shape.size()
-    let x = std.f32.floor(cx - w / 2.0)
-    let y = std.f32.floor(cy - h / 2.0)
+    let x = cx - w / 2.0
+    let y = cy - h / 2.0
     match shape {
-        .Square | .Tick | .Dot => px(mut v, x, y, w, h, tone)
-        .Diamond => sprite(mut v, x, y, totem.art.MARK_DIAMOND, tone)
-        .Cross => sprite(mut v, x, y, totem.art.MARK_CROSS, tone)
-        .Chevron => sprite(mut v, x, y, totem.art.MARK_CHEVRON, tone)
-        .Plus => sprite(mut v, x, y, totem.art.MARK_PLUS, tone)
-        .Rise => sprite(mut v, x, y, totem.art.MARK_RISE, tone)
-        .Outline => sprite(mut v, x, y, totem.art.MARK_OUTLINE, tone)
-        .Bar => sprite(mut v, x, y, totem.art.MARK_BAR, tone)
-        .Peak => sprite(mut v, x, y, totem.art.MARK_PEAK, tone)
-        .Cap => sprite(mut v, x, y, totem.art.MARK_CAP, tone)
+        .Square | .Tick | .Dot => dab(mut v, x, y, w, h, tone, off)
+        .Diamond => stamp(mut v, x, y, totem.art.MARK_DIAMOND, tone, off)
+        .Cross => stamp(mut v, x, y, totem.art.MARK_CROSS, tone, off)
+        .Chevron => stamp(mut v, x, y, totem.art.MARK_CHEVRON, tone, off)
+        .Plus => stamp(mut v, x, y, totem.art.MARK_PLUS, tone, off)
+        .Rise => stamp(mut v, x, y, totem.art.MARK_RISE, tone, off)
+        .Outline => stamp(mut v, x, y, totem.art.MARK_OUTLINE, tone, off)
+        .Bar => stamp(mut v, x, y, totem.art.MARK_BAR, tone, off)
+        .Peak => stamp(mut v, x, y, totem.art.MARK_PEAK, tone, off)
+        .Cap => stamp(mut v, x, y, totem.art.MARK_CAP, tone, off)
     }
 }
 
 pub fn marker<Msg>(mut v: ui.View<Msg>, key: str, shape: Shape, tone: Tone) {
     let (w, h) = shape.size()
-    surface(mut v, key, w, h) { mut v => mark(mut v, std.f32.ceil(w / 2.0), std.f32.ceil(h / 2.0), shape, tone) }
+    surface(mut v, key, w, h) { mut v => mark(mut v, w / 2.0, h / 2.0, shape, tone) }
     v.decorative()
 }
 
@@ -65,7 +68,7 @@ pub fn BlipKind.tone(k: BlipKind) -> Tone {
 
 priv fn blip_at<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, kind: BlipKind, tone: Tone) {
     match kind {
-        .Tick => px(mut v, cx, cy - 3.0, 1.0, 7.0, tone)
+        .Tick => px(mut v, cx - 0.5, cy - 3.5, 1.0, 7.0, tone)
         .Chevron => px(mut v, cx - 4.0, cy - 3.0, 8.0, 6.0, tone)
         .Cross => mark(mut v, cx, cy, .Cross, tone)
         .Plus => mark(mut v, cx, cy, .Plus, tone)
@@ -75,7 +78,13 @@ priv fn blip_at<Msg>(mut v: ui.View<Msg>, cx: f32, cy: f32, kind: BlipKind, tone
 }
 
 pub fn blip<Msg>(mut v: ui.View<Msg>, key: str, kind: BlipKind, tone: Tone) {
-    surface(mut v, key, 10.0, 10.0) { mut v => blip_at(mut v, 5.0, 5.0, kind, tone) }
+    let (w, h): (f32, f32) = match kind { .Tick => (1.0, 7.0), .Chevron => (8.0, 6.0), .Dot => (3.0, 3.0), _ => (10.0, 10.0) }
+    surface(mut v, key, w, h) { mut v =>
+        match kind {
+            .Tick | .Chevron | .Dot => px(mut v, 0.0, 0.0, w, h, tone)
+            _ => blip_at(mut v, 5.0, 5.0, kind, tone)
+        }
+    }
     v.decorative()
 }
 
@@ -110,7 +119,7 @@ pub fn scale<Msg>(mut v: ui.View<Msg>, key: str, opts: Scale) {
     let (w, h): (f32, f32) = if vertical {
         (if numbers { 9.0 + widest } else { 6.0 }, TRACK)
     } else {
-        (TRACK, if numbers { 23.0 } else { 6.0 })
+        (TRACK, if numbers { 22.0 } else { 6.0 })
     }
     surface(mut v, key, w, h) { mut v =>
         if vertical { px(mut v, 4.0, 0.0, 2.0, TRACK, .Muted) } else { px(mut v, 0.0, 4.0, TRACK, 2.0, .Muted) }
@@ -132,9 +141,9 @@ pub fn scale<Msg>(mut v: ui.View<Msg>, key: str, opts: Scale) {
                 let tone: Tone = if pos == 90.0 { .Blue } else { .Muted }
                 if vertical {
                     let up = std.num.clamp<f32>(pos - 6.0, 0.0, 168.0)
-                    ink(mut v, 9.0, 168.0 - up, text, tone)
+                    ink(mut v, 9.0, 169.0 - up, text, tone)
                 } else {
-                    let left = if x == r.min { 0.0 } else if x == r.max { TRACK + 1.0 - tw } else { pos + 1.0 - tw / 2.0 }
+                    let left = if x == r.min { 0.0 } else if x == r.max { TRACK + 1.0 - tw } else { pos + 0.5 - tw / 2.0 }
                     ink(mut v, left, 10.0, text, tone)
                 }
             }
@@ -204,9 +213,9 @@ priv fn meter_parts<Msg>(mut v: ui.View<Msg>, level: f64, opts: Meter) {
                 let on = std.num.clamp<f32>(lit - from, 0.0, length)
                 if vertical {
                     let top = TRACK - from - on
-                    dither(mut c, 0.0, top, 10.0, on, 1.0, top.to_u64() % 2, .Blue)
+                    dither(mut c, 0.0, top, 10.0, on, 1.0, top.to_u64() % 2, Tone.Blue.color())
                 } else {
-                    dither(mut c, from, 0.0, on, 10.0, 1.0, from.to_u64() % 2, .Blue)
+                    dither(mut c, from, 0.0, on, 10.0, 1.0, from.to_u64() % 2, Tone.Blue.color())
                 }
             }
         }
@@ -227,7 +236,7 @@ priv fn meter_parts<Msg>(mut v: ui.View<Msg>, level: f64, opts: Meter) {
 @budget(max_heap_allocs: 0)
 priv fn segment(i: u64, segmented: bool) -> (f32, f32) {
     if !segmented { return (0.0, TRACK) }
-    (i.to_f32() * 9.0, if i == 19 { 10.0 } else { 8.0 })
+    (i.to_f32() * 9.0, if i == 19 { 9.0 } else { 8.0 })
 }
 
 @derive(Copy, Eq, Show)
@@ -243,12 +252,12 @@ priv fn Lamp.look(l: Lamp) -> (str, Tone) {
     }
 }
 
-priv fn lamp_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, state: Lamp) {
+priv fn lamp_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, state: Lamp, off: bool) {
     match state {
-        .On => sprite(mut v, x, y, totem.art.LAMP_ON, .Green)
-        .Off => sprite(mut v, x, y, totem.art.LAMP_OFF, .Muted)
-        .Selected => sprite(mut v, x, y, totem.art.LAMP_SELECTED, .Blue)
-        .Pending => sprite(mut v, x, y, totem.art.LAMP_PENDING, .Pink)
+        .On => stamp(mut v, x, y, totem.art.LAMP_ON, .Green, off)
+        .Off => stamp(mut v, x, y, totem.art.LAMP_OFF, .Muted, off)
+        .Selected => stamp(mut v, x, y, totem.art.LAMP_SELECTED, .Blue, off)
+        .Pending => stamp(mut v, x, y, totem.art.LAMP_PENDING, .Pink, off)
     }
 }
 
@@ -263,11 +272,14 @@ pub fn state_lamp<Msg>(mut v: ui.View<Msg>, key: str, state: Lamp, opts: StateLa
         bits.push(.Gap(6.0))
         push_text(mut bits, word, tone)
     }
-    if opts.elapsed is .Some(s) {
-        bits.push(.Gap(6.0))
-        push_time(mut bits, .Elapsed(s), Time {})
+    let .Some(s) = opts.elapsed else { strip(mut v, key, bits); return }
+    // The original's clock sits a point lower than the word.
+    let clock: Vec<Bit> = []
+    push_time(mut clock, .Elapsed(s), Time {})
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(LINE + 1.0), gap: 6.0 }) { mut v =>
+        v.stack("state", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.4, right: 0.0, bottom: 0.0 } }) { mut v => strip(mut v, "lamp", bits) }
+        v.stack("clock", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v => strip(mut v, "time", clock) }
     }
-    strip(mut v, key, bits)
 }
 
 @derive(Copy, Eq, Show)
@@ -281,8 +293,8 @@ pub fn live<Msg>(mut v: ui.View<Msg>, key: str, state: Activity, word: bool) {
         .Offline => ("IDLE", .Muted, .Line)
     }
     surface(mut v, key, if word { 132.0 } else { 96.0 }, 15.0) { mut v =>
-        if word { ink(mut v, 100.0, 1.0, name, tone) }
-        screen(mut v, "strip", 96.0, 13.0) { mut c => dither(mut c, 0.0, 1.0, 96.0, 12.0, 2.0, 1, strip_tone) }
+        if word { tight(mut v, 100.0, 1.0, name, tone) }
+        screen(mut v, "strip", 96.0, 13.0) { mut c => dither(mut c, 0.0, 1.0, 96.0, 12.0, 2.0, 1, strip_tone.color()) }
         speak(mut v, name)
     }
 }
@@ -290,15 +302,24 @@ pub fn live<Msg>(mut v: ui.View<Msg>, key: str, state: Activity, word: bool) {
 @derive(Copy, Eq, Show)
 pub struct Delta { pub stacked: bool = false, pub current: bool = false, pub format: Format = .Plain }
 
+/// `(+6)`
+priv fn push_change(mut bits: Vec<Bit>, baseline: f64, current: f64, format: Format) {
+    let diff = tidy(current - baseline)
+    let text = format.text(diff)
+    push_text(mut bits, "(", .Muted)
+    bits.push(.Value { text: if diff > 0.0 { "+$text" } else { move text }, treatment: .Accent })
+    push_text(mut bits, ")", .Muted)
+}
+
+/// `64 (+6)`
+priv fn change_bits(baseline: f64, current: f64, format: Format) -> Vec<Bit> {
+    let bits: Vec<Bit> = [.Value { text: format.text(baseline), treatment: .Plain }, .Gap(4.0)]
+    push_change(mut bits, baseline, current, format)
+    bits
+}
+
 /// How far a reading has moved from its baseline.
 pub fn delta<Msg>(mut v: ui.View<Msg>, key: str, baseline: f64, current: f64, opts: Delta) {
-    let change: Vec<Bit> = []
-    let diff = tidy(current - baseline)
-    let text = opts.format.text(diff)
-    push_text(mut change, "(", .Muted)
-    change.push(.Value { text: if diff > 0.0 { "+$text" } else { move text }, treatment: .Accent })
-    push_text(mut change, ")", .Muted)
-
     let bits: Vec<Bit> = [.Value { text: opts.format.text(baseline), treatment: .Plain }]
     if opts.current {
         bits.push(.Gap(4.0))
@@ -307,13 +328,15 @@ pub fn delta<Msg>(mut v: ui.View<Msg>, key: str, baseline: f64, current: f64, op
         bits.push(.Value { text: opts.format.text(current), treatment: .Plain })
     }
     if opts.stacked {
-        column(mut v, key, 0.0) { mut v =>
+        column(mut v, key, 2.0) { mut v =>
             strip(mut v, "from", bits)
+            let change: Vec<Bit> = []
+            push_change(mut change, baseline, current, opts.format)
             strip(mut v, "change", change)
         }
     } else {
         bits.push(.Gap(4.0))
-        for b in move change { bits.push(move b) }
+        push_change(mut bits, baseline, current, opts.format)
         strip(mut v, key, bits)
     }
 }
@@ -328,11 +351,15 @@ pub fn counter<Msg>(mut v: ui.View<Msg>, key: str, current: f64, total: f64, opt
     let left: Vec<Bit> = [.Value { text: opts.format.text(total - current), treatment: .Plain }, .Gap(4.0)]
     push_text(mut left, "REMAINING", .Muted)
     if opts.stacked {
-        column(mut v, key, 0.0) { mut v =>
-            let room = std.num.max<f32>(0.0, width_of(all) - width_of(now))
-            strip(mut v, "current", [.Gap(CELL + 2.0 + room), .Value { text: now.clone(), treatment: .Plain }])
-            strip(mut v, "total", [.Text { text: "/", tone: .Muted }, .Gap(2.0), .Value { text: all.clone(), treatment: .Plain }])
-            if opts.remaining { strip(mut v, "remaining", left) }
+        column(mut v, key, 4.0) { mut v =>
+            column(mut v, "count", 0.0) { mut v =>
+                let room = std.num.max<f32>(0.0, width_of(all) - width_of(now))
+                strip(mut v, "current", [.Gap(CELL + 2.0 + room), .Value { text: now.clone(), treatment: .Plain }])
+                strip(mut v, "total", [.Text { text: "/", tone: .Muted }, .Gap(2.0), .Value { text: all.clone(), treatment: .Plain }])
+            }
+            if opts.remaining {
+                v.col("left", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 1.0 } }) { mut v => strip(mut v, "remaining", left) }
+            }
         }
         return
     }
@@ -362,11 +389,11 @@ pub struct Binding {
 @budget(max_heap_allocs: 0)
 priv fn keycap_width(text: str) -> f32 { width_of(text) + 14.0 }
 
-/// Paints a 22-point keycap and returns its width.
-priv fn keycap<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) -> f32 {
+/// Paints a 22-point keycap, with its text `inset` points in, and returns its width.
+priv fn keycap<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone, inset: f32, off: bool) -> f32 {
     let w = keycap_width(text)
-    px(mut v, x, y, w, 22.0, tone)
-    ink(mut v, x + 7.0, y + 5.0, text, .Ink)
+    dab(mut v, x, y, w, 22.0, tone, off)
+    ink(mut v, x + inset, y + 5.0, text, .Ink)
     w
 }
 
@@ -388,38 +415,38 @@ pub fn Binding.width(b: Binding) -> f32 {
 }
 
 /// Paints a binding on the open surface.
-priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding) {
+priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding, off: bool) {
     let at = x
     let tone = b.face.tone()
     if b.channel.len() > 0 {
-        ink(mut v, at, y + 5.0, b.channel, .Muted)
+        ink_in(mut v, at, y + 5.0, b.channel, Tone.Muted.shade(off), CELL)
         at += width_of(b.channel) + 4.0
     }
     match b.input {
         .Gamepad => {
-            face_symbol(mut v, at, y, b.face)
+            face_symbol(mut v, at, y, b.face, off)
             at += 22.0
         }
-        .Midi => { at += keycap(mut v, at, y, std.text.join(b.keys, " "), tone) }
+        .Midi => { at += keycap(mut v, at, y, std.text.join(b.keys, " "), tone, 7.0, off) }
         .Key | .Chord => {
             for i in 0..b.keys.len() {
                 if i > 0 {
                     at += 4.0
                     if b.input == .Chord {
-                        ink(mut v, at, y + 5.0, "+", .Muted)
+                        ink_in(mut v, at, y + 5.0, "+", Tone.Muted.shade(off), CELL)
                         at += CELL + 4.0
                     }
                 }
                 let last = i + 1 == b.keys.len()
-                at += keycap(mut v, at, y, b.keys[i], if b.input == .Chord && !last { .Paper } else { tone })
+                at += keycap(mut v, at, y, b.keys[i], if b.input == .Chord && !last { .Paper } else { tone }, 7.0, off)
             }
         }
     }
-    if b.action.len() > 0 { ink(mut v, at + 4.0, y + 5.0, b.action, .Paper) }
+    if b.action.len() > 0 { ink_in(mut v, at + 4.0, y + 5.0, b.action, Tone.Paper.shade(off), CELL) }
 }
 
-priv fn face_symbol<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, face: Face) {
-    px(mut v, x, y, 22.0, 22.0, face.tone())
+priv fn face_symbol<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, face: Face, off: bool) {
+    dab(mut v, x, y, 22.0, 22.0, face.tone(), off)
     match face {
         .Blue => sprite(mut v, x, y, totem.art.FACE_CROSS_INK, .Ink)
         .Green => sprite(mut v, x, y, totem.art.FACE_TRIANGLE_INK, .Ink)
@@ -430,7 +457,7 @@ priv fn face_symbol<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, face: Face) {
 
 pub fn binding<Msg>(mut v: ui.View<Msg>, key: str, opts: Binding) {
     surface(mut v, key, opts.width(), 22.0) { mut v =>
-        binding_at(mut v, 0.0, 0.0, opts)
+        binding_at(mut v, 0.0, 0.0, opts, false)
         speak(mut v, "${opts.channel} ${std.text.join(opts.keys, " ")} ${opts.action}")
     }
 }
@@ -448,18 +475,18 @@ pub fn face_keys<Msg>(mut v: ui.View<Msg>, key: str, keys: [FaceKey], title: str
         spelled.push("${k.key} ${k.action}")
     }
     let titled = legend && title.len() > 0
-    let left: f32 = if titled { width_of(title) + 8.0 } else { 0.0 }
+    let left: f32 = if titled { tight_width(title) + 8.5 } else { 0.0 }
     let lines = if legend { wrap_lines(spelled, 34) } else { [] }
     let w = if legend { std.num.max<f32>(274.0, left + caps) } else { caps }
     let h: f32 = if legend { 28.0 + lines.len().to_f32() * 15.0 } else { 22.0 }
     surface(mut v, key, w, h) { mut v =>
         if titled {
             px(mut v, 0.0, 4.0, left - 4.0, 14.0, .Paper)
-            ink(mut v, 2.0, 4.0, title, .Ink)
+            tight(mut v, 2.0, 4.0, title, .Ink)
         }
         let x = left
-        for k in keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone()) }
-        for i in 0..lines.len() { ink(mut v, 0.0, 29.0 + i.to_f32() * 15.0, lines[i], .Muted) }
+        for k in keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone(), if legend { 6.0 } else { 7.0 }, false) }
+        for i in 0..lines.len() { ink_in(mut v, 0.0, 29.0 + i.to_f32() * 15.0, lines[i], Tone.Muted.color(), 7.88) }
         speak(mut v, spelled)
     }
 }

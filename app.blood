@@ -3,7 +3,22 @@ namespace totem
 
 /// Registers Departure Mono on a window you opened yourself. `path` is the font file, looked up
 /// from the folder the app was started in; without it the kit tries an installed Departure Mono, then the system's monospace.
+///
+/// Text fields use `DepartureMono-Tracked.otf` from the same folder. `ui` can't space out the
+/// letters of a field, so that copy of the font has the kit's tracking built in. Without it, fields
+/// fall back to the plain font and their letters sit closer together.
 pub fn install_font(mut sh: ui.Window, path: str) -> bool needs { ui.WindowHost } {
+    let found = install_face(mut sh, path)
+    let tracked = path.replace("-Regular.", "-Tracked.")
+    if tracked == path || !sh.font(FIELD_FACE, tracked, 0) {
+        for name in [path.clone(), "Departure Mono", "Cascadia Mono", "Menlo", "DejaVu Sans Mono", "Adwaita Mono", "Noto Sans Mono", "Liberation Mono"] {
+            if name.len() > 0 && sh.font(FIELD_FACE, name, 0) { break }
+        }
+    }
+    found
+}
+
+priv fn install_face(mut sh: ui.Window, path: str) -> bool needs { ui.WindowHost } {
     if path.len() > 0 && sh.font(FACE, path, 0) { return true }
     if sh.font(FACE, "Departure Mono", 0) { return true }
     for name in ["Cascadia Mono", "Menlo", "DejaVu Sans Mono", "Adwaita Mono", "Noto Sans Mono", "Liberation Mono"] {

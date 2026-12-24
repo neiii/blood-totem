@@ -29,17 +29,17 @@ pub struct Grid {
 
 /// A coordinate plane, with an optional point and its reading.
 pub fn grid<Msg>(mut v: ui.View<Msg>, key: str, point: Option<Point>, opts: Grid) {
-    v.row(key, ui.Box { w: .Hug, gap: 20.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, gap: 20.0 }) { mut v =>
         clipped(mut v, "plot", PLOT, PLOT) { mut v =>
-            if opts.system == .Polar && opts.divisions { rings(mut v, PLOT, [56.5, 37.5, 18.5]) }
-            if opts.system == .Cartesian && opts.divisions { dot_grid(mut v) }
+            if opts.system == .Polar && opts.divisions { rings(mut v, PLOT, [55.83, 37.46, 18.48]) }
+            if opts.system == .Cartesian && opts.divisions { dot_grid(mut v, false) }
             surface(mut v, "marks", PLOT, PLOT) { mut v =>
-                grid_marks(mut v, opts)
+                grid_marks(mut v, opts, false)
                 if opts.quadrants is .Some(names) {
                     ink(mut v, 5.0, 5.0, names[0], .Pink)
                     ink(mut v, 123.0 - width_of(names[1]), 5.0, names[1], .Blue)
-                    ink(mut v, 5.0, 111.0, names[2], .Red)
-                    ink(mut v, 123.0 - width_of(names[3]), 111.0, names[3], .Green)
+                    ink(mut v, 5.0, 112.0, names[2], .Red)
+                    ink(mut v, 123.0 - width_of(names[3]), 112.0, names[3], .Green)
                 }
                 if opts.trail is .Some(points) {
                     // Two pixels on, two off.
@@ -68,7 +68,7 @@ pub fn grid<Msg>(mut v: ui.View<Msg>, key: str, point: Option<Point>, opts: Grid
         }
         if opts.coordinates && point.is_some() {
             let p = point ?? Point {}
-            column(mut v, "readings", 2.0) { mut v =>
+            v.col("readings", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 39.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 strip(mut v, "at", pair("", p, opts.system))
                 if opts.previous is .Some(q) { strip(mut v, "was", pair("PREV", q, opts.system)) }
                 if opts.distance is .Some(kind) {
@@ -77,7 +77,9 @@ pub fn grid<Msg>(mut v: ui.View<Msg>, key: str, point: Option<Point>, opts: Grid
                     let (name, from): (str, Point) = match kind {
                         .Radius => ("RADIUS", origin), .Travel => ("MOVED", opts.previous ?? p)
                     }
-                    push_value(mut bits, name, coordinate(std.f64.hypot(p.x - from.x, p.y - from.y)), "", .Plain)
+                    push_text(mut bits, name, .Muted)
+                    bits.push(.Gap(4.0))
+                    bits.push(.Value { text: coordinate(std.f64.hypot(p.x - from.x, p.y - from.y)), treatment: .Plain })
                     strip(mut v, "distance", bits)
                 }
             }
@@ -104,46 +106,51 @@ priv fn pair(name: str, p: Point, system: System) -> Vec<Bit> {
     } else {
         (p.x, p.y)
     }
-    push_text(mut bits, if polar { "R" } else { "X" }, .Muted)
+    // The degree sign is a caption, so its value sits lower and takes the letters along.
+    if polar { bits.push(.Tall) }
+    let drop: f32 = if polar { 1.0 } else { 0.0 }
+    bits.push(.Text { text: if polar { "R" } else { "X" }, tone: .Muted, drop })
     bits.push(.Gap(2.0))
     bits.push(.Value { text: coordinate(a), treatment: .Plain })
     bits.push(.Gap(12.0))
-    push_text(mut bits, if polar { "A" } else { "Y" }, .Muted)
+    bits.push(.Text { text: if polar { "A" } else { "Y" }, tone: .Muted, drop })
     bits.push(.Gap(2.0))
     bits.push(.Value { text: coordinate(b), treatment: .Plain })
-    if polar { push_text(mut bits, "°", .Muted) }
+    if polar { bits.push(.Gap(4.0)); push_text(mut bits, "°", .Muted) }
     bits
 }
 
-priv fn grid_marks<Msg>(mut v: ui.View<Msg>, opts: Grid) {
+priv fn grid_marks<Msg>(mut v: ui.View<Msg>, opts: Grid, off: bool) {
     if opts.system == .Cartesian {
-        outline(mut v, 0.0, 0.0, PLOT, PLOT, .Line)
+        frame_in(mut v, 0.0, 0.0, PLOT, PLOT, .Line, off)
     }
     if opts.axes {
-        px(mut v, 0.0, CENTER, PLOT, 1.0, .Muted)
-        px(mut v, CENTER, 0.0, 1.0, PLOT, .Muted)
+        dab(mut v, 0.0, CENTER, PLOT, 1.0, .Muted, off)
+        dab(mut v, CENTER, 0.0, 1.0, PLOT, .Muted, off)
     }
-    if opts.center { mark(mut v, CENTER, CENTER, .Plus, .Green) }
+    if opts.center { mark_in(mut v, CENTER, CENTER, .Plus, .Green, off) }
 }
 
 /// Dotted lines every 16 points, leaving the axes clear. Draw it under the marks.
-priv fn dot_grid<Msg>(mut v: ui.View<Msg>) {
+priv fn dot_grid<Msg>(mut v: ui.View<Msg>, off: bool) {
+    let ink = Tone.Line.shade(off)
     screen(mut v, "dots", PLOT, PLOT) { mut c =>
         for i in 1..8u64 {
             if i == 4 { continue }
             let at = i.to_f32() * 16.0 + 0.5
-            dashed(mut c, (at, 4.0), (at, 125.0), 1.0, 1.0, 4.0, Tone.Line.color())
-            dashed(mut c, (4.0, at), (125.0, at), 1.0, 1.0, 4.0, Tone.Line.color())
+            dashed(mut c, (at, 4.0), (at, 125.0), 1.0, 1.0, 4.0, ink)
+            dashed(mut c, (4.0, at), (125.0, at), 1.0, 1.0, 4.0, ink)
         }
     }
 }
 
-/// Concentric one-pixel circles, centred in a `side`-point square.
+/// Concentric thin circles, centred in a `side`-point square. The original's are pixel art, which
+/// would take over two thousand rectangles; these have the same radius, width and weight.
 priv fn rings<Msg>(mut v: ui.View<Msg>, side: f32, radii: [f32]) {
     v.canvas_static("rings", ui.Size { w: side, h: side }) { mut c =>
-        let center = ui.canvas.Pt.new(side / 2.0 + 0.5, side / 2.0 + 0.5)
+        let center = ui.canvas.Pt.new(side / 2.0, side / 2.0)
         for r in radii {
-            c.arc(center, r, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle.plain(Tone.Muted.color().with_alpha(0.7)))
+            c.arc(center, r, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle.plain(Tone.Muted.color().with_alpha(0.56)))
         }
     }
     v.decorative()
@@ -176,10 +183,10 @@ pub struct MovementTrail {
 /// Where a point has been, oldest first.
 pub fn movement_trail<Msg>(mut v: ui.View<Msg>, key: str, points: [Point], opts: MovementTrail) {
     clipped(mut v, key, PLOT, PLOT) { mut v =>
-        if opts.grid { dot_grid(mut v) }
+        if opts.grid { dot_grid(mut v, false) }
         surface(mut v, "marks", PLOT, PLOT) { mut v =>
-            if opts.grid { grid_marks(mut v, Grid { center: false }) }
-            trail_marks(mut v, points, opts)
+            if opts.grid { grid_marks(mut v, Grid { center: false }, false) }
+            trail_marks(mut v, points, opts, false)
             speak(mut v, if points.len() > 0 {
                 "Trail of ${points.len()} samples, latest ${spot(points[points.len() - 1])}"
             } else { "Trail, no samples" })
@@ -187,7 +194,9 @@ pub fn movement_trail<Msg>(mut v: ui.View<Msg>, key: str, points: [Point], opts:
     }
 }
 
-priv fn trail_marks<Msg>(mut v: ui.View<Msg>, points: [Point], opts: MovementTrail) {
+/// `dim` draws it for a disabled pad.
+priv fn trail_marks<Msg>(mut v: ui.View<Msg>, points: [Point], opts: MovementTrail, dim: bool) {
+    let share: f32 = if dim { DISABLED } else { 1.0 }
     let n = points.len()
     if n == 0 { return }
     let tone: Tone = if opts.solid { .Blue } else { .Green }
@@ -195,17 +204,26 @@ priv fn trail_marks<Msg>(mut v: ui.View<Msg>, points: [Point], opts: MovementTra
         let age = if opts.solid || n == 2 { 1.0 } else { (i - 1).to_f32() / (n - 2).to_f32() }
         let a = project(points[i - 1], opts.x, opts.y)
         walk(a, project(points[i], opts.x, opts.y)) { _, x, y =>
-            // The oldest segment keeps a sixth of its ink.
-            px_faded(mut v, x, y, 1.0, 1.0, tone, 0.16 + age * (0.58 + 0.26 * age))
+            px_faded(mut v, x, y, 1.0, 1.0, tone, share * trail_ink(age))
         }
         if opts.points { px_faded(mut v, a.0 - 1.0, a.1 - 1.0, 3.0, 3.0, .Paper, 0.2 + 0.8 * age) }
     }
     if opts.previous && n > 1 {
         let p = project(points[n - 2], opts.x, opts.y)
-        mark(mut v, p.0, p.1, .Outline, .Pink)
+        mark_in(mut v, p.0, p.1, .Outline, .Pink, dim)
     }
     let last = project(points[n - 1], opts.x, opts.y)
-    mark(mut v, last.0, last.1, .Square, .Paper)
+    mark_in(mut v, last.0, last.1, .Square, .Paper, dim)
+}
+
+/// Ink of a trail segment, from 0 for the oldest to 1. The original's own ramp.
+@budget(max_heap_allocs: 0)
+priv fn trail_ink(age: f32) -> f32 {
+    let ramp: [f32; 17] = [0.16, 0.19, 0.23, 0.27, 0.32, 0.36, 0.41, 0.46, 0.52, 0.57, 0.63, 0.69, 0.75, 0.81, 0.87, 0.93, 1.0]
+    let at = ui.clamp01(age) * 16.0
+    let i = std.f32.floor(at)
+    let from = ramp[i.to_u64()]
+    from + (ramp[std.f32.ceil(at).to_u64()] - from) * (at - i)
 }
 
 /// A target on a scope.
@@ -231,9 +249,9 @@ pub fn scope<Msg>(mut v: ui.View<Msg>, key: str, targets: [Target], opts: Scope)
     clipped(mut v, key, PLOT, PLOT) { mut v =>
         let back = v.style(ui.Style { bg: .Some(Tone.Ink.color()) })
         v.rect("back", ui.Box { w: .Fill, h: .Fill, style: back })
-        if opts.grid { rings(mut v, PLOT, [56.5, 37.5, 18.5]) }
+        if opts.grid { rings(mut v, PLOT, [55.83, 37.46, 18.48]) }
         surface(mut v, "marks", PLOT, PLOT) { mut v =>
-            if opts.grid { grid_marks(mut v, Grid { system: .Polar, center: false }) }
+            if opts.grid { grid_marks(mut v, Grid { system: .Polar, center: false }, false) }
             for t in 1..8u64 {
                 let end = ray(opts.angle - t.to_f64() * 11.25, REACH)
                 walk((CENTER, CENTER), (CENTER + end.0, CENTER + end.1)) { _, x, y =>
@@ -246,17 +264,17 @@ pub fn scope<Msg>(mut v: ui.View<Msg>, key: str, targets: [Target], opts: Scope)
             }
             for t in targets {
                 let at = project(t.at, PAD, PAD)
-                blip_at(mut v, at.0, at.1, t.kind, t.tone ?? t.kind.tone())
+                blip_at(mut v, at.0 + 0.5, at.1 + 0.5, t.kind, t.tone ?? t.kind.tone())
             }
             if opts.tags {
                 for t in targets {
                     if t.tag.len() == 0 { continue }
                     let at = project(t.at, PAD, PAD)
                     let w = width_of(t.tag) + 4.0
-                    let x = if at.0 > CENTER { at.0 - 8.0 - w } else { at.0 + 8.0 }
+                    let x = if at.0 > CENTER { at.0 - 7.0 - w } else { at.0 + 8.0 }
                     let y = std.num.clamp<f32>(at.1 - 8.0, 1.0, 112.0)
                     px(mut v, x, y, w, 15.0, t.tone ?? t.kind.tone())
-                    ink(mut v, x + 2.0, y + 1.0, t.tag, .Ink)
+                    ink(mut v, x + 2.0, y, t.tag, .Ink)
                 }
             }
             if opts.caption {
@@ -275,7 +293,8 @@ pub fn scope<Msg>(mut v: ui.View<Msg>, key: str, targets: [Target], opts: Scope)
 @budget(max_heap_allocs: 0)
 priv fn ray(degrees: f64, length: f64) -> (f32, f32) {
     let a = degrees * 3.141592653589793 / 180.0
-    (std.f64.round(std.f64.sin(a) * length).to_f32(), std.f64.round(-std.f64.cos(a) * length).to_f32())
+    // Halves go up, as they do in JavaScript.
+    (std.f64.floor(std.f64.sin(a) * length + 0.5).to_f32(), std.f64.floor(-std.f64.cos(a) * length + 0.5).to_f32())
 }
 
 @derive(Eq, Show)
@@ -294,7 +313,8 @@ pub fn idea_wheel<Msg>(mut v: ui.View<Msg>, key: str, items: [WheelItem], select
     let side: f32 = 112.0
     let on = selected < items.len() && selected < 8
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(if opts.caption { side + 15.0 } else { side }) }) { mut v =>
-        rings(mut v, side, [38.5, 21.5])
+        surface(mut v, "back", side, side) { mut v => px(mut v, 0.0, 0.0, side, side, .Ink) }
+        rings(mut v, side, [37.88, 21.44])
         surface(mut v, "marks", side, side + 15.0) { mut v =>
             outline(mut v, 0.0, 0.0, side, side, .Line)
             if opts.needle && on {
@@ -305,7 +325,7 @@ pub fn idea_wheel<Msg>(mut v: ui.View<Msg>, key: str, items: [WheelItem], select
                 cell(mut v, 24.0, 24.0, 1.0, .Line)
                 cell(mut v, 23.0 + tip.0, 23.0 + tip.1, 3.0, .Paper)
             }
-            if opts.caption { ink(mut v, 0.0, side + 1.0, "WHEEL", .Muted) }
+            if opts.caption { tight(mut v, 0.0, side + 1.0, "WHEEL", .Muted) }
             speak(mut v, if on { "Wheel, ${items[selected].name}" } else { "Wheel" })
         }
     }
