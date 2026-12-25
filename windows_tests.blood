@@ -1,0 +1,877 @@
+/// Dialogs, menus, cards and small parts, driven by pointer and keyboard without a window.
+namespace totem.windows_tests
+
+@derive(Copy, Eq)
+enum Quiet { Never }
+
+fn captions(even: bool, mut v: ui.View<Quiet>) {
+    v.col("root", ui.Box {}) { mut v =>
+        totem.label(mut v, "ruled", "SEND 2", totem.Label { tone: .Blue, rule: true, even })
+        totem.label(mut v, "plain", "日A", if even { totem.Label { even: true } } else { totem.Label {} })
+    }
+}
+
+/// Everything two labels put on the screen: size of their boxes, then rectangles, then letters.
+fn printed(even: bool) -> str {
+    let w = ui.Scene.open<Quiet>(64, 300.0, 100.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(even, mut sh, ui.OutlineText {}, captions)
+    let out: str = ""
+    for key in ["ruled", "plain"] {
+        let .Some(node) = w.slab.v.decl.find(ui.key("root").child(key)) else { return "no label" }
+        let box = w.slab.shown.presented[node.to_u64()]
+        out.push("[${box.w}x${box.h}]")
+    }
+    for p in w.slab.v.decl.paints { out.push(" ${p.mark.at.x},${p.mark.at.y},${p.mark.at.w},${p.mark.at.h}") }
+    for p in w.slab.v.decl.paint_texts {
+        let from = p.byte_off.to_u64()
+        let text = std.text.from_utf8_slice(w.slab.v.decl.bytes[from..from + p.byte_len.to_u64()]) catch { std.Malformed { .. } => return "bad text" }
+        out.push(" $text@${p.x},${p.y},${p.w},${p.h}*${p.size_pt}#${p.rgb[0]}.${p.rgb[1]}.${p.rgb[2]}/${p.face}")
+    }
+    out
+}
+
+test "a label without even draws what it always did" {
+    // Printed by the code from before `even` was there.
+    assert printed(false) == "[52.5x13.0][23.25x13.0] 0.0,0.0,2.0,13.0 S@6.0,0.9,15.5,13.0*11.0#122.168.255/16 E@13.5,0.9,15.5,13.0*11.0#122.168.255/16 N@21.5,0.9,15.5,13.0*11.0#122.168.255/16 D@29.0,0.9,15.5,13.0*11.0#122.168.255/16 2@44.5,0.9,15.5,13.0*11.0#122.168.255/16 日@0.0,0.9,23.25,13.0*11.0#236.235.230/16 A@15.5,0.9,15.5,13.0*11.0#236.235.230/16"
+}
+
+test "an even label puts every letter on a whole point" {
+    assert printed(true) == "[54.0x13.0][24.0x13.0] 0.0,0.0,2.0,13.0 S@6.0,0.9,16.0,13.0*11.0#122.168.255/16 E@14.0,0.9,16.0,13.0*11.0#122.168.255/16 N@22.0,0.9,16.0,13.0*11.0#122.168.255/16 D@30.0,0.9,16.0,13.0*11.0#122.168.255/16 2@46.0,0.9,16.0,13.0*11.0#122.168.255/16 日@0.0,0.9,24.0,13.0*11.0#236.235.230/16 A@16.0,0.9,16.0,13.0*11.0#236.235.230/16"
+}
+
+// Windows and small parts
+
+@derive(Eq)
+enum Msg {
+    Ask
+    Close
+    Keep
+    Erase
+    Late
+    More(bool)
+    Pick(u64)
+    Go(ui.Id)
+    Tick
+    Lamp
+    Tab(u64)
+    Filter(u64)
+    Find(str)
+    Card
+    Behind
+    Named(bool)
+}
+
+@derive(Copy, Eq)
+enum Show { Page, Parts, Words }
+
+struct State {
+    show: Show = .Page
+    ask: bool = false
+    /// Whether the dialog has an `away`, a `Default` answer, and a search field.
+    away: bool = true
+    chosen: bool = true
+    asks_name: bool = false
+    /// Whether its body is a scroll area with ten boxes, and whether it has a `text_input`.
+    long: bool = false
+    writes: bool = false
+    /// Whether the app hands `Stops` its messages.
+    wired: bool = true
+    more: bool = false
+    did: Vec<str> = []
+    tab: u64 = 0
+    on: bool = false
+    text: str = ""
+    named: bool = false
+    words: str = ""
+    room: f32 = 80.0
+}
+
+const W: f32 = 600.0
+const H: f32 = 400.0
+
+fn root() -> ui.Id { ui.key("root") }
+fn page(key: str) -> ui.Id { root().child("page").child(key) }
+fn ask() -> ui.Id { root().child("ask") }
+fn more() -> ui.Id { root().child("more") }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Behind)
+        v.key(.Enter, ui.Mods {}, .Behind)
+        v.col("page", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+            match s.show {
+                .Page => {
+                    totem.action(mut v, "delete", "DELETE", totem.Action { weight: .Danger }, .Ask)
+                    totem.action(mut v, "more", "MORE", totem.Action {}, .More(true))
+                }
+                .Parts => parts(s, mut v)
+                .Words => totem.paragraph(mut v, "words", s.words, s.room, .Paper)
+            }
+        }
+        if s.more { choices(s, mut v) }
+        if s.ask { question(s, mut v) }
+    }
+}
+
+fn question(s: State, mut v: ui.View<Msg>) {
+    let away: Option<Msg> = if s.away { .Some(.Close) } else { .None }
+    let stops = totem.dialog(mut v, "ask", "DELETE THE TAPE?", 300.0, move away, { mut v =>
+        totem.action(mut v, "erase", "DELETE", totem.Action { weight: .Danger }, .Erase)
+        totem.action(mut v, "late", "LATER", totem.Action { disabled: true }, .Late)
+        totem.action(mut v, "keep", "KEEP", totem.Action { weight: if s.chosen { .Default } else { .Normal } }, .Keep)
+    }) { mut v =>
+        totem.tick(mut v, "all", "ALL COPIES", s.on, .Tick)
+        if s.long { ten(mut v) }
+        if s.writes { totem.text_input(mut v, "write", "Write", s.text, totem.TextInput {}) { move d => if d.submitted { .Pick(9) } else { .Named(d.focused) } } }
+        if s.asks_name { totem.search(mut v, "name", "Name", s.text, 200.0) { move t => .Find(move t) } }
+    }
+    if s.wired { stops.keys(mut v) { id => .Go(id) } }
+}
+
+fn ten(mut v: ui.View<Msg>) {
+    v.scroll("long", ui.Box { h: .Fixed(60.0) }) { mut v => for i in 0..10u64 { totem.tick(mut v, "t$i", "T", false, .Tick) } }
+}
+
+fn choices(s: State, mut v: ui.View<Msg>) {
+    let stops = totem.menu(mut v, "more", 100.0, 50.0, 200.0, .More(false)) { mut v =>
+        totem.entry(mut v, "a", "RENAME", 198.0, totem.Entry { note: "R" }, .Pick(0))
+        totem.entry(mut v, "b", "SHARE", 198.0, totem.Entry { disabled: true }, .Pick(1))
+        totem.entry(mut v, "c", "LOOP", 198.0, totem.Entry { lamp: .Some(true) }, .Pick(2))
+        totem.entry(mut v, "d", "DELETE", 198.0, totem.Entry { danger: true }, .Pick(3))
+    }
+    if s.wired { stops.keys(mut v) { id => .Go(id) } }
+}
+
+/// One part in each row: `row` says where.
+fn parts(s: State, mut v: ui.View<Msg>) {
+    totem.action(mut v, "go", "GO", totem.Action {}, .Keep)
+    totem.action(mut v, "off", "NO", totem.Action { disabled: true }, .Late)
+    totem.tick(mut v, "tick", "BOX", s.on, .Tick)
+    totem.lamp(mut v, "lamp", "LIGHT", s.on, .Lamp)
+    totem.tabs(mut v, "tabs", ["ONE", "TWO", "SIX"], s.tab) { i => .Tab(i) }
+    totem.filters(mut v, "filters", [totem.Filter { name: "OLD" }, totem.Filter { name: "NEW", on: s.on }]) { i => .Filter(i) }
+    totem.search(mut v, "find", "Find a tape", s.text, 200.0) { move t => .Find(move t) }
+    totem.card(mut v, "card", "TAPE", "4 MIN", totem.Card { open: s.on }, .Card) { mut v => totem.label(mut v, "in", "SIDE A", totem.Label {}) }
+    v.button_box("picture", "Play", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Keep)
+    totem.watch_focus(mut v) { here => .Named(here) }
+    if s.named { totem.hint(mut v, "hint", 40.0, 0.0, "Play") }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let line: str = match msg {
+        .Ask => { s.ask = true; cmds.focus(totem.answer_of(ask(), "keep")); "ask" }
+        .Close => { s.ask = false; cmds.focus(totem.focus_of(page("delete"))); "close" }
+        .Keep => "keep"
+        .Erase => "erase"
+        .Late => "late"
+        .More(open) => { s.more = open; cmds.focus(if open { totem.entry_of(more(), "a") } else { totem.focus_of(page("more")) }); if open { "more" } else { "less" } }
+        .Pick(i) => "pick $i"
+        .Go(id) => { cmds.focus(id); return move cmds }
+        .Tick => { s.on = !s.on; "tick" }
+        .Lamp => { s.on = !s.on; "lamp" }
+        .Tab(i) => { s.tab = i; cmds.focus(totem.tab_of(page("tabs"), i)); "tab $i" }
+        .Filter(i) => "filter $i"
+        .Find(t) => { s.text = t.clone(); "find $t" }
+        .Card => { s.on = !s.on; "card" }
+        .Behind => "behind"
+        .Named(here) => { s.named = here; return move cmds }
+    }
+    s.did.push(line)
+    move cmds
+}
+
+fn show(mut w: ui.Scene<Msg>, s: State) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn open(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024, W, H)
+    show(mut w, s)
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    show(mut w, s)
+}
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    send(mut w, mut s, .Down { x, y })
+    send(mut w, mut s, .Up { x, y })
+}
+
+/// The middle of a node.
+fn middle(w: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(node) = w.slab.v.decl.find(id) else { return (-1.0, -1.0) }
+    let r = w.slab.shown.presented[node.to_u64()]
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn click_on(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let (x, y) = middle(w, id)
+    assert x > 0.0
+    click(mut w, mut s, x, y)
+}
+
+fn press(mut w: ui.Scene<Msg>, mut s: State, k: ui.KeyIn) { send(mut w, mut s, .Key { key: k, mods: ui.Mods {} }) }
+fn back_tab(mut w: ui.Scene<Msg>, mut s: State) { send(mut w, mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }) }
+fn focus(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) { send(mut w, mut s, .Focus { id }) }
+
+fn says(w: ui.Scene<Msg>, id: ui.Id) -> str { w.a11y.speak(id) }
+
+/// A window with the dialog opened by its button, from the keyboard.
+fn asked(mut s: State) -> ui.Scene<Msg> {
+    let w = open(s)
+    focus(mut w, mut s, totem.focus_of(page("delete")))
+    press(mut w, mut s, .Space)
+    assert s.ask
+    s.did.clear()
+    w
+}
+
+fn listed(mut s: State) -> ui.Scene<Msg> {
+    let w = open(s)
+    focus(mut w, mut s, totem.focus_of(page("more")))
+    press(mut w, mut s, .Space)
+    assert s.more
+    s.did.clear()
+    w
+}
+
+fn answer(key: str) -> ui.Id { totem.answer_of(ask(), key) }
+fn all_copies() -> ui.Id { totem.focus_of(totem.body_of(ask()).child("all")) }
+fn item(key: str) -> ui.Id { totem.entry_of(more(), key) }
+
+// Dialog
+
+test "Escape closes a dialog, and the keyboard goes back to where it was" {
+    let s = State {}
+    let w = asked(mut s)
+    assert w.focused() == answer("keep")
+    press(mut w, mut s, .Escape)
+    assert s.did == ["close"] && !s.ask
+    assert w.focused() == totem.focus_of(page("delete"))
+}
+
+test "a press outside closes a dialog, and one inside doesn't" {
+    let s = State {}
+    let w = asked(mut s)
+    // Its name, the air in its body, and the page behind it.
+    click(mut w, mut s, 300.0, 60.0)
+    click(mut w, mut s, 440.0, 85.0)
+    assert s.did.len() == 0 && s.ask
+    click(mut w, mut s, 20.0, 9.0)
+    assert s.did == ["close"]
+    assert w.focused() == totem.focus_of(page("delete"))
+}
+
+test "without away only an answer closes a dialog" {
+    let s = State { away: false }
+    let w = asked(mut s)
+    press(mut w, mut s, .Escape)
+    click(mut w, mut s, 20.0, 9.0)
+    assert s.did.len() == 0 && s.ask
+    click_on(mut w, mut s, answer("erase"))
+    assert s.did == ["erase"]
+}
+
+test "Enter presses the default answer from anywhere but another answer" {
+    let s = State { asks_name: true, text: "x" }
+    let w = asked(mut s)
+    press(mut w, mut s, .Enter)
+    for id in [all_copies(), totem.focus_of(totem.body_of(ask()).child("name")), ui.Id.none()] {
+        focus(mut w, mut s, id)
+        press(mut w, mut s, .Enter)
+    }
+    assert s.did == ["keep", "keep", "keep", "keep"]
+    focus(mut w, mut s, answer("erase"))
+    press(mut w, mut s, .Enter)
+    focus(mut w, mut s, all_copies())
+    press(mut w, mut s, .Space)
+    assert s.did[4..] == ["erase", "tick"]
+}
+
+test "Enter does nothing in a dialog without a default answer" {
+    let s = State { chosen: false, away: false }
+    let w = asked(mut s)
+    focus(mut w, mut s, ui.Id.none())
+    press(mut w, mut s, .Enter)
+    assert s.did.len() == 0
+}
+
+test "Tab goes round inside a dialog, past disabled answers" {
+    for away in [true, false] {
+        let s = State { away }
+        let w = asked(mut s)
+        for id in [all_copies(), answer("erase"), answer("keep"), all_copies()] {
+            press(mut w, mut s, .Tab)
+            assert w.focused() == id
+        }
+        for id in [answer("keep"), answer("erase"), all_copies()] {
+            back_tab(mut w, mut s)
+            assert w.focused() == id
+        }
+        focus(mut w, mut s, ui.Id.none())
+        press(mut w, mut s, .Tab)
+        assert w.focused() == all_copies()
+        focus(mut w, mut s, ui.Id.none())
+        back_tab(mut w, mut s)
+        assert w.focused() == answer("keep")
+        assert s.did.len() == 0
+    }
+}
+
+test "Tab never leaves a dialog whose stops the app didn't wire" {
+    let s = State { wired: false }
+    let w = asked(mut s)
+    for _ in 0..12u64 {
+        press(mut w, mut s, .Tab)
+        assert w.focused() != totem.focus_of(page("delete")) && w.focused() != totem.focus_of(page("more"))
+    }
+    // The ground around it is a stop too then, and Enter there closes.
+    focus(mut w, mut s, ask().child("action"))
+    press(mut w, mut s, .Enter)
+    assert s.did == ["close"]
+}
+
+test "Tab reaches the answers past a body that scrolls, and stays inside" {
+    for away in [true, false] {
+        let s = State { long: true, away }
+        let w = asked(mut s)
+        let seen: Vec<ui.Id> = []
+        for _ in 0..16u64 {
+            press(mut w, mut s, .Tab)
+            assert !w.focused().is_none() && w.focused() != totem.focus_of(page("delete"))
+            seen.push(w.focused())
+        }
+        let first = totem.focus_of(totem.body_of(ask()).child("long").child("t0"))
+        for id in [all_copies(), first, answer("erase"), answer("keep")] { assert seen.contains(id) }
+        for _ in 0..16u64 { back_tab(mut w, mut s); assert !w.focused().is_none() }
+    }
+}
+
+test "Enter in a dialog's text input submits it" {
+    let s = State { writes: true }
+    let w = asked(mut s)
+    focus(mut w, mut s, totem.body_of(ask()).child("write").child("field").child("input"))
+    press(mut w, mut s, .Enter)
+    assert s.did == ["pick 9"]
+}
+
+test "a search field in a dialog clears before Escape closes it" {
+    let s = State { asks_name: true, text: "slow" }
+    let w = asked(mut s)
+    focus(mut w, mut s, totem.focus_of(totem.body_of(ask()).child("name")))
+    press(mut w, mut s, .Escape)
+    assert s.did == ["find "] && s.ask
+    press(mut w, mut s, .Escape)
+    assert !s.ask
+}
+
+test "a dialog says what it is, and hides the window behind it" {
+    let s = State {}
+    let w = asked(mut s)
+    let frame = ask().child("place").child("frame")
+    assert "${says(w, frame)}|${says(w, answer("keep"))}|${says(w, frame.child("answers").child("late").child("text"))}" == "dialog, DELETE THE TAPE?|KEEP, button|LATER, text, dimmed"
+    assert says(w, totem.focus_of(page("delete"))) == ""
+}
+
+// Menu
+
+test "arrows walk a menu past a disabled entry, and round its ends" {
+    let s = State {}
+    let w = listed(mut s)
+    assert w.focused() == item("a")
+    for id in [item("c"), item("d"), item("a")] { press(mut w, mut s, .Down); assert w.focused() == id }
+    for id in [item("d"), item("c"), item("a")] { press(mut w, mut s, .Up); assert w.focused() == id }
+    press(mut w, mut s, .End)
+    assert w.focused() == item("d")
+    press(mut w, mut s, .Home)
+    assert w.focused() == item("a")
+    press(mut w, mut s, .Tab)
+    assert w.focused() == item("c")
+    back_tab(mut w, mut s)
+    assert w.focused() == item("a")
+    focus(mut w, mut s, ui.Id.none())
+    press(mut w, mut s, .Down)
+    assert w.focused() == item("a")
+    focus(mut w, mut s, ui.Id.none())
+    press(mut w, mut s, .Up)
+    assert w.focused() == item("d")
+}
+
+test "Enter chooses the entry the keyboard is on, and a click the one under the pointer" {
+    let s = State {}
+    let w = listed(mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Enter)
+    click_on(mut w, mut s, item("d"))
+    click_on(mut w, mut s, more().child("place").child("frame").child("b"))
+    assert s.did == ["pick 2", "pick 3"]
+}
+
+test "Escape and a press outside close a menu, and the keyboard goes back" {
+    let s = State {}
+    let w = listed(mut s)
+    press(mut w, mut s, .Escape)
+    assert s.did == ["less"] && w.focused() == totem.focus_of(page("more"))
+    press(mut w, mut s, .Space)
+    click(mut w, mut s, 20.0, 9.0)
+    assert s.did == ["less", "more", "less"] && !s.more && !s.ask
+}
+
+test "a menu says its entries, and hides the window behind it" {
+    let s = State {}
+    let w = listed(mut s)
+    let off = more().child("place").child("frame").child("b").child("words").child("text")
+    assert "${says(w, item("a"))}|${says(w, item("c"))}|${says(w, off)}" == "RENAME, button, R|LOOP, button, selected|SHARE, text, dimmed"
+    assert says(w, totem.focus_of(page("more"))) == ""
+}
+
+test "a dialog over a menu takes the keys" {
+    let s = State {}
+    let w = listed(mut s)
+    s.ask = true
+    show(mut w, s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Escape)
+    assert s.did == ["close"] && s.more
+}
+
+// Small parts
+
+test "every small part works by pointer and by keyboard" {
+    for (id, word) in [
+        (totem.focus_of(page("go")), "keep"), (totem.focus_of(page("tick")), "tick"), (totem.focus_of(page("lamp")), "lamp")
+        (totem.focus_of(page("card")), "card"), (totem.tab_of(page("tabs"), 1), "tab 1"), (totem.tab_of(page("filters"), 1), "filter 1")
+    ] {
+        let s = State { show: .Parts }
+        let w = open(s)
+        click_on(mut w, mut s, id)
+        for k in [ui.KeyIn.Enter, .Space] {
+            focus(mut w, mut s, id)
+            press(mut w, mut s, k)
+        }
+        // The page's own Enter goes first, as `ui` has it.
+        assert s.did == [word.clone(), "behind", word.clone()]
+    }
+}
+
+test "a disabled action does nothing and is no Tab stop" {
+    let s = State { show: .Parts }
+    let w = open(s)
+    click_on(mut w, mut s, page("off"))
+    focus(mut w, mut s, totem.focus_of(page("off")))
+    press(mut w, mut s, .Space)
+    assert s.did.len() == 0
+    focus(mut w, mut s, totem.focus_of(page("go")))
+    press(mut w, mut s, .Tab)
+    assert w.focused() == totem.focus_of(page("tick"))
+}
+
+test "tabs without a choice yet take the arrows from the ends" {
+    for (k, to) in [(ui.KeyIn.Right, "tab 0"), (.Left, "tab 2")] {
+        let s = State { show: .Parts, tab: std.u64.MAX }
+        let w = open(s)
+        focus(mut w, mut s, totem.tab_of(page("tabs"), 1))
+        press(mut w, mut s, k)
+        assert s.did == [to.clone()]
+    }
+}
+
+test "tabs move with the arrows and stop at both ends" {
+    let s = State { show: .Parts }
+    let w = open(s)
+    focus(mut w, mut s, totem.tab_of(page("tabs"), 0))
+    for k in [ui.KeyIn.Left, .Right, .Right, .Right, .Left, .Home, .End] { press(mut w, mut s, k) }
+    assert s.did == ["tab 1", "tab 2", "tab 1", "tab 0", "tab 2"]
+    assert w.focused() == totem.tab_of(page("tabs"), 2)
+}
+
+test "small parts say their name and state" {
+    let s = State { show: .Parts }
+    let w = open(s)
+    let heard: str = ""
+    for on in [false, true] {
+        s.on = on
+        show(mut w, s)
+        for id in [
+            totem.focus_of(page("go")), page("off").child("text"), totem.focus_of(page("tick")), totem.focus_of(page("lamp"))
+            totem.tab_of(page("tabs"), 0), totem.tab_of(page("tabs"), 1), totem.tab_of(page("filters"), 1), totem.focus_of(page("find")), totem.focus_of(page("card"))
+        ] { heard.push("${says(w, id)}|") }
+    }
+    let still = "GO, button|NO, text, dimmed|BOX, switch|LIGHT, switch|ONE, button, selected|TWO, button|NEW, switch|Find a tape, text field|TAPE, 4 MIN, button|"
+    let lit = "GO, button|NO, text, dimmed|BOX, switch, checked|LIGHT, switch, checked|ONE, button, selected|TWO, button|NEW, switch, checked|Find a tape, text field|TAPE, 4 MIN, button, expanded|"
+    assert heard == "$still$lit"
+}
+
+test "search types, and clears with its cross and with Escape" {
+    let s = State { show: .Parts }
+    let w = open(s)
+    let field = totem.focus_of(page("find"))
+    focus(mut w, mut s, field)
+    press(mut w, mut s, .Escape)
+    press(mut w, mut s, .Char { ch: 97 })
+    press(mut w, mut s, .Char { ch: 98 })
+    assert s.text == "ab"
+    press(mut w, mut s, .Escape)
+    assert s.text == "" && w.focused() == field
+    press(mut w, mut s, .Char { ch: 99 })
+    assert s.text == "c"
+    let cross = page("find").child("clear").child("cross").child("action")
+    assert says(w, cross) == "Clear, button"
+    click_on(mut w, mut s, cross)
+    assert s.text == "" && w.slab.v.decl.find(cross) is .None
+    // An empty field leaves Escape to the window.
+    assert s.did[0] == "behind"
+}
+
+test "a hint can follow the keyboard" {
+    let s = State { show: .Parts }
+    let w = open(s)
+    let paper = page("hint").child("paper")
+    assert w.slab.v.decl.find(paper) is .None
+    focus(mut w, mut s, page("picture"))
+    assert s.named
+    // Centred on 40, with its letters.
+    let .Some(node) = w.slab.v.decl.find(paper) else { assert false; return }
+    let at = w.slab.shown.presented[node.to_u64()]
+    let .Some(hint) = w.slab.v.decl.find(page("hint")) else { assert false; return }
+    assert at.x == 19.0 && at.w == 43.0 && at.y == w.slab.shown.presented[hint.to_u64()].y
+    assert letters(w, node) == "Play"
+    press(mut w, mut s, .Space)
+    assert s.did == ["keep"]
+    focus(mut w, mut s, totem.focus_of(page("go")))
+    assert !s.named
+    click_on(mut w, mut s, page("picture"))
+    assert s.did == ["keep", "keep"]
+}
+
+// Words
+
+/// The lines a paragraph draws, with a bar between them, and its height. -1 when there is no node at all.
+fn lines(text: str, room: f32) -> (str, f32) {
+    let s = State { show: .Words, words: text.clone(), room }
+    let w = open(s)
+    let out: str = ""
+    for p in w.slab.v.decl.paint_texts {
+        let from = p.byte_off.to_u64()
+        if out.len() > 0 { out.push("|") }
+        out.push(std.text.from_utf8_slice(w.slab.v.decl.bytes[from..from + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" })
+    }
+    let .Some(node) = w.slab.v.decl.find(page("words")) else { return (out, -1.0) }
+    (out, w.slab.shown.presented[node.to_u64()].h)
+}
+
+/// The letters a node painted.
+fn letters<Msg>(w: ui.Scene<Msg>, node: u32) -> str {
+    let out: str = ""
+    for p in w.slab.v.decl.paint_texts {
+        let from = p.byte_off.to_u64()
+        if p.node == node { out.push(std.text.from_utf8_slice(w.slab.v.decl.bytes[from..from + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" }) }
+    }
+    out
+}
+
+test "a paragraph is read out in one piece" {
+    let s = State { show: .Words, words: "one two three four" }
+    let w = open(s)
+    assert says(w, page("words").child("text")) == "one two three four, text"
+}
+
+test "a paragraph breaks at spaces and at line breaks" {
+    assert lines("one two three four", 80.0) == ("one two|three four", 32.0)
+    assert lines("one  two\n\nthree\n", 80.0) == ("one two|three", 48.0)
+    // Ten cells are just enough.
+    assert lines("aaaa bbbbb", 80.0) == ("aaaa bbbbb", 16.0)
+    assert lines("aaaa bbbbb", 79.0) == ("aaaa|bbbbb", 32.0)
+}
+
+test "a paragraph cuts a word that is longer than a line" {
+    assert lines("abcdefghijklmnopqrstuvwxyz", 80.0) == ("abcdefghij|klmnopqrst|uvwxyz", 48.0)
+    assert lines("hi abcdefghijkl yo", 80.0) == ("hi|abcdefghij|kl yo", 48.0)
+    assert lines("abc", 0.0) == ("a|b|c", 48.0)
+}
+
+test "a paragraph without words takes no room" {
+    for text in ["", "  ", "\n"] { assert lines(text, 80.0) == ("", -1.0) }
+}
+
+test "a paragraph counts two cells for a wide letter" {
+    assert lines("日本語日本語", 80.0) == ("日本語日本|語", 32.0)
+    assert lines("日本語", 24.0) == ("日|本|語", 48.0)
+    assert lines("日本", 8.0) == ("日|本", 32.0)
+}
+
+// Cards and size
+
+test "a menu near the right edge moves in, and a dialog wider than the window shrinks" {
+    let w = ui.Scene.open<Msg>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let s = State { ask: true, more: true }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small)
+    let .Some(m) = w.slab.v.decl.find(more().child("place").child("frame")) else { assert false; return }
+    let r = w.slab.shown.presented[m.to_u64()]
+    assert r.x + r.w == 300.0
+    let .Some(d) = w.slab.v.decl.find(ask().child("place").child("frame")) else { assert false; return }
+    let r = w.slab.shown.presented[d.to_u64()]
+    assert r.x == 0.0 && r.w == 300.0
+}
+
+fn draw_small(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let _menu = totem.menu(mut v, "more", 250.0, 10.0, 120.0, .Close) { mut v => totem.entry(mut v, "a", "A", 118.0, totem.Entry {}, .Keep) }
+        let _dialog = totem.dialog(mut v, "ask", "ASK", 500.0, .None, { mut v => totem.action(mut v, "a", "A", totem.Action {}, .Keep) }) { mut v => totem.label(mut v, "b", "B", totem.Label {}) }
+    }
+}
+
+fn many_ties(n: u64, mut v: ui.View<Quiet>) {
+    totem.ties(mut v, "ties", 200.0, 200.0, [totem.Tie { card: totem.Point { x: 10.0, y: i.to_f64() }, to: totem.Point { x: 90.0, y: i.to_f64() } } for i in 0..n])
+}
+
+test "every tie is drawn, however many there are" {
+    for n in [0u64, 1, 60, 61, 150] {
+        let w = ui.Scene.open<Quiet>(64, 300.0, 300.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(n, mut sh, ui.OutlineText {}, many_ties)
+        let dropped: u64 = 0
+        for c in w.slab.v.decl.canvases { dropped += c.dropped.to_u64() }
+        assert dropped == 0 && w.slab.v.decl.strokes.len() == 4 * n
+    }
+}
+
+@derive(Copy, Eq)
+enum Undo { Now }
+
+const LONG: str = "The tape is erased, and so are the four copies that were made of it last night."
+
+fn lines_across(_s: u8, mut v: ui.View<Undo>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.notice(mut v, "note", LONG, 200.0) { mut v => totem.action(mut v, "undo", "UNDO", totem.Action {}, .Now) }
+        totem.title(mut v, "big", "Tide", .Big)
+        totem.title(mut v, "huge", "Tide", .Huge)
+    }
+}
+
+fn undone(mut s: u8, move _m: Undo, move cmds: ui.Cmds<Undo>) -> ui.Cmds<Undo> { s += 1; move cmds }
+
+test "a notice reads out a text that is cut off, and keeps its buttons in reach" {
+    let s: u8 = 0
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, lines_across)
+    let line = root().child("note").child("line")
+    assert w.a11y.speak(line.child("text").child("text")) == "$LONG, text"
+    let .Some(node) = w.slab.v.decl.find(totem.focus_of(line.child("undo"))) else { assert false; return }
+    let r = w.slab.shown.presented[node.to_u64()]
+    assert r.x + r.w <= 200.0 - 12.0
+    w.input_with(mut s, .Down { x: r.x + 5.0, y: r.y + 5.0 }, lines_across, undone)
+    w.input_with(mut s, .Up { x: r.x + 5.0, y: r.y + 5.0 }, lines_across, undone)
+    assert s == 1
+}
+
+test "titles are two and three times as large as other text, and are read out" {
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, lines_across)
+    for (key, size) in [("big", 22.0f32), ("huge", 33.0)] {
+        let .Some(node) = w.slab.v.decl.find(root().child(key)) else { assert false; return }
+        assert w.slab.shown.presented[node.to_u64()].w == 4.0 * totem.CELL * size / 11.0
+        let found = false
+        for p in w.slab.v.decl.paint_texts { if p.node == node { found = p.size_pt == size } }
+        assert found && w.a11y.speak(root().child(key).child("text")) == "Tide, text"
+    }
+}
+
+fn low_menu(y: f32, mut v: ui.View<Quiet>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => five(y, mut v) }
+}
+
+fn five(y: f32, mut v: ui.View<Quiet>) {
+    let _stops = totem.menu(mut v, "more", 0.0, y, 120.0, .Never) { mut v =>
+        for i in 0..5u64 { totem.entry(mut v, "e$i", "E", 118.0, totem.Entry {}, .Never) }
+    }
+}
+
+test "a menu near the bottom moves up, and one taller than the window starts at its top" {
+    for (y, vh, top) in [(20.0f32, 200.0f32, 20.0f32), (190.0, 200.0, 103.0), (30.0, 60.0, 0.0)] {
+        let w = ui.Scene.open<Quiet>(256, 300.0, vh)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(y, mut sh, ui.OutlineText {}, low_menu)
+        let .Some(node) = w.slab.v.decl.find(more().child("place").child("frame")) else { assert false; return }
+        assert w.slab.shown.presented[node.to_u64()].y == top && w.slab.shown.presented[node.to_u64()].h == 97.0
+    }
+}
+
+// Ink
+
+fn inked(_s: u8, mut v: ui.View<Quiet>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.action(mut v, "red", "ERASE", totem.Action { weight: .Danger }, .Never)
+        totem.action(mut v, "pink", "PLAY", totem.Action {}, .Never)
+        totem.action(mut v, "off", "ERASE", totem.Action { weight: .Danger, disabled: true }, .Never)
+        totem.entry(mut v, "line", "E", 100.0, totem.Entry { danger: true, note: "N" }, .Never)
+        totem.card(mut v, "faded", "A", "B", totem.Card { faded: true }, .Never) { mut _v => () }
+        totem.search(mut v, "find", "Find", "x", 100.0) { move _t => .Never }
+        totem.hint(mut v, "hint", 295.0, 0.0, "Right")
+        totem.ties(mut v, "ties", 50.0, 50.0, [totem.Tie { card: totem.Point { x: 5.0, y: 5.0 }, to: totem.Point { x: 40.0, y: 30.0 }, lit: true }, totem.Tie { card: totem.Point { x: 45.0, y: 5.0 }, to: totem.Point { x: 9.0, y: 40.0 } }])
+    }
+}
+
+/// The colour of the letters a node painted, as `"$letters r.g.b"`.
+fn hue(w: ui.Scene<Quiet>, id: ui.Id) -> str {
+    let .Some(node) = w.slab.v.decl.find(id) else { return "no node" }
+    for p in w.slab.v.decl.paint_texts { if p.node == node && p.rgb != [0u8, 0, 0] { return "${letters(w, node)} ${p.rgb[0]}.${p.rgb[1]}.${p.rgb[2]}" } }
+    "no letters"
+}
+
+test "red is for deleting, and what is off or faded is quieter" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let r = root()
+    assert hue(w, r.child("red").child("idle")) == "[ERASE] 255.92.92"
+    assert hue(w, r.child("pink").child("idle")) == "[PLAY] 240.140.204"
+    assert hue(w, r.child("off").child("idle")) == "[ERASE] 116.44.46"
+    assert hue(w, r.child("line").child("words")) == "EN 255.92.92"
+    let bar = r.child("faded").child("press").child("idle")
+    let .Some(node) = w.slab.v.decl.find(bar) else { assert false; return }
+    let found = false
+    for p in w.slab.v.decl.paints { if p.node == node { found = p.mark.fill == totem.Tone.Muted.color() } }
+    assert found
+}
+
+test "a hint stays inside the window, and a search field leaves room for its cross" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let .Some(paper) = w.slab.v.decl.find(root().child("hint").child("paper")) else { assert false; return }
+    let at = w.slab.shown.presented[paper.to_u64()]
+    assert at.x + at.w == 300.0
+    let .Some(field) = w.slab.v.decl.find(totem.focus_of(root().child("find"))) else { assert false; return }
+    let .Some(cross) = w.slab.v.decl.find(root().child("find").child("clear").child("cross")) else { assert false; return }
+    let (f, c) = (w.slab.shown.presented[field.to_u64()], w.slab.shown.presented[cross.to_u64()])
+    assert f.x + f.w - w.slab.v.decl.styles[w.slab.v.decl.style[field.to_u64()].to_u64()].pad.right <= c.x
+}
+
+test "a tie leaves its card straight and ends on its point, brighter when lit" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let all = w.slab.v.decl.strokes.view_of()
+    assert all.len() == 8
+    let ends = [std.simd.f32x4.to_array(l.end_w) for l in all]
+    // To the right, and to the left.
+    assert (ends[0][0], ends[0][1]) == (21.0, 5.0) && (ends[1][0], ends[1][1]) == (40.0, 30.0)
+    assert (ends[4][0], ends[4][1]) == (29.0, 5.0) && (ends[5][0], ends[5][1]) == (9.0, 40.0)
+    assert std.simd.f16x4.to_array(all[0].ink)[0] > std.simd.f16x4.to_array(all[4].ink)[0]
+}
+
+fn named(_s: u8, mut v: ui.View<Undo>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        totem.action(mut v, "under", "PRESS ME NOW", totem.Action {}, .Now)
+        totem.hint(mut v, "hint", 290.0, 0.0, "Right")
+        totem.hint(mut v, "over", 40.0, 0.0, "Over")
+    }
+}
+
+test "a hint follows a narrower window, and what is under it can still be pressed" {
+    let s: u8 = 0
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    w.input_with(mut s, .Down { x: 40.0, y: 8.0 }, named, undone)
+    w.input_with(mut s, .Up { x: 40.0, y: 8.0 }, named, undone)
+    assert s == 1
+    // Draw what the click changed first, so that only the resize is left to answer.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    w.input_with(mut s, .Resize { width: 200.0, height: 200.0 }, named, undone)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    let .Some(paper) = w.slab.v.decl.find(root().child("hint").child("paper")) else { assert false; return }
+    let at = w.slab.shown.presented[paper.to_u64()]
+    assert at.x + at.w == 200.0
+}
+
+fn mixed(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => scrolling(mut v) }
+}
+
+fn scrolling(mut v: ui.View<Msg>) {
+    let stops = totem.menu(mut v, "more", 0.0, 190.0, 120.0, .Close) { mut v =>
+        totem.entry(mut v, "top", "TOP", 118.0, totem.Entry {}, .Keep)
+        v.scroll("long", ui.Box { h: .Fixed(57.0) }) { mut v => for i in 0..8u64 { totem.entry(mut v, "e$i", "E", 118.0, totem.Entry {}, .Keep) } }
+        v.col("group", ui.Box { gap: 3.0, pad: ui.Insets.all(2.0) }) { mut v =>
+            totem.entry(mut v, "a", "A", 114.0, totem.Entry {}, .Keep)
+            totem.entry(mut v, "b", "B", 114.0, totem.Entry {}, .Keep)
+        }
+    }
+    stops.keys(mut v) { id => .Go(id) }
+}
+
+test "arrows pass over a menu's scroll area, and groups count for its height" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(512, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mixed)
+    let frame = more().child("place").child("frame")
+    let .Some(node) = w.slab.v.decl.find(frame) else { assert false; return }
+    let at = w.slab.shown.presented[node.to_u64()]
+    // Two of edge, an entry, the scroll area, and the group.
+    assert at.h == 2.0 + 19.0 + 57.0 + 45.0 && at.y + at.h == 200.0
+    let group = frame.child("group")
+    for id in [item("top"), totem.focus_of(group.child("a")), totem.focus_of(group.child("b")), item("top")] {
+        w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, mixed, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mixed)
+        assert w.focused() == id
+    }
+}
+
+fn lookalike(_s: u8, mut v: ui.View<Undo>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => plain_answers(mut v) }
+}
+
+fn plain_answers(mut v: ui.View<Undo>) {
+    let _stops = totem.dialog(mut v, "ask", "ASK", 200.0, .None, { mut v =>
+        v.stack("seat", ui.Box { w: .Hug }) { mut v =>
+            v.stack("in", ui.Box { w: .Hug }) { mut v => v.button("plain", "Plain", .Now) }
+            totem.action(mut v, "default", "NO", totem.Action {}, .Now)
+        }
+    }) { mut v => totem.label(mut v, "b", "B", totem.Label {}) }
+}
+
+test "only a Default action is the default answer, whatever the keys are called" {
+    let s: u8 = 0
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, lookalike)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, lookalike, undone)
+    assert s == 0
+}
+
+fn asks_table(_s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => table_question(mut v) }
+}
+
+fn table_question(mut v: ui.View<Msg>) {
+    let stops = totem.dialog(mut v, "ask", "WHICH?", 300.0, .None, { mut v => totem.action(mut v, "keep", "KEEP", totem.Action { weight: .Default }, .Keep) }) { mut v =>
+        totem.table(mut v, "list", "Tapes", totem.Rows {}, [.Item(0), .Item(1)], [totem.Column { name: "NAME" }], totem.Table { width: 260.0, height: 80.0 }, { _i => totem.Row { cells: [.Text { text: "Tape" }] } }) { _e => .Pick(7) }
+    }
+    stops.keys(mut v) { id => .Go(id) }
+}
+
+test "a table in a dialog keeps its own Enter" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(512, 400.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, asks_table)
+    for (id, word) in [(totem.body_of(ask()).child("list").child("body"), "pick 7"), (answer("keep"), "keep")] {
+        w.input_with(mut s, .Focus { id }, asks_table, on)
+        assert w.focused() == id
+        s.did.clear()
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, asks_table, on)
+        assert s.did == [word.clone()]
+    }
+}

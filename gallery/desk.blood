@@ -1,0 +1,249 @@
+/// The parts of an ordinary window: a bar, a menu, a dialog, a notice, cards, and small parts. Moving the
+/// keyboard into a menu or a dialog and back again is all here.
+namespace totem.gallery
+
+/// What the window parts report.
+@derive(Eq)
+pub enum Do {
+    Ask
+    Keep
+    Clear
+    Undo
+    Dismiss
+    More(bool)
+    Speed(u64)
+    /// Moves the keyboard to one of the `Stops` of a dialog or a menu.
+    Go(ui.Id)
+    Section(u64)
+    Kind(u64)
+    Find(str)
+    Loop
+    Mute
+    Card(u64)
+    /// A picture the keyboard came to, or left.
+    Named(u64, bool)
+    Nothing
+}
+
+pub struct Desk {
+    pub asks: bool = false
+    pub more: bool = false
+    pub notice: str = ""
+    /// The trail as it was, for UNDO.
+    pub kept: Vec<totem.Point> = []
+    pub speed: u64 = 1
+    pub section: u64 = 0
+    pub kinds: Vec<bool> = [true, false, false]
+    pub find: str = ""
+    pub loops: bool = true
+    pub mute: bool = false
+    pub card: Option<u64> = .Some(0)
+    pub named: Option<u64> = .None
+}
+
+/// One row of the bar, with the line under it.
+const ROW: f32 = 30.0
+/// Where words may start in the first row. On a Mac `ui` draws under the close, minimise and zoom
+/// buttons, which end near 69.
+const STRIP_X: f32 = 84.0
+const TAG_W: f32 = 48.0
+const MENU_W: f32 = 200.0
+const SPEEDS: [str; 3] = ["HALF SPEED", "FULL SPEED", "DOUBLE SPEED"]
+
+// Where the keyboard can be sent.
+fn in_bar(key: str) -> ui.Id { totem.focus_of(ui.key("window").child("page").child("bar").child("line").child(key)) }
+fn undo_at() -> ui.Id { totem.focus_of(ui.key("window").child("page").child("bar").child("strip").child("news").child("notice").child("line").child("undo")) }
+fn asking() -> ui.Id { ui.key("window").child("ask") }
+fn choosing() -> ui.Id { ui.key("window").child("more") }
+fn on_desk(row: str, cell: str) -> ui.Id { ui.key("window").child("page").child("root").child("desk").child(row).child(cell) }
+
+/// Two low rows. The first one belongs to the Mac's window buttons, so nothing to press stands in it
+/// but the answers to a notice. A notice takes the place of the name, so the page never jumps.
+fn bar(s: State, mut v: ui.View<Msg>) {
+    let wide = v.width()
+    let panel = v.style(ui.Style { bg: .Some(totem.Tone.Panel.color()) })
+    v.col("bar", ui.Box {}) { mut v =>
+        v.stack("strip", ui.Box { h: .Fixed(ROW) }) { mut v =>
+            v.col("ground", ui.Box {}) { mut v =>
+                v.row("name", ui.Box { h: .Fixed(ROW - 1.0), align: .Center, justify: .Center, style: panel }) { mut v =>
+                    if s.desk.notice.len() == 0 { quiet(mut v, "words", "TOTEM GALLERY") }
+                }
+                rule(mut v)
+            }
+            if s.desk.notice.len() > 0 { news(s.desk.notice, wide, mut v) }
+        }
+        v.row("line", ui.Box { h: .Fixed(ROW - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            totem.surface(mut v, "tag", TAG_W, 17.0) { mut v =>
+                totem.px(mut v, 0.0, 0.0, TAG_W, 17.0, .Paper)
+                totem.ink(mut v, 4.0, 3.0, "TOTEM", .Ink)
+            }
+            totem.action(mut v, "more", "MORE", totem.Action {}, .Desk(.More(true)))
+            totem.action(mut v, "ask", "CLEAR TRAIL", totem.Action { weight: .Danger, disabled: s.trail.len() == 0 }, .Desk(.Ask))
+            v.col("gap", ui.Box { h: .Fixed(1.0) }) { mut _v => () }
+            quiet(mut v, "status", if wide < 760.0 { "61 PARTS" } else { "61 PARTS / ${SPEEDS[s.desk.speed]} / SIM ${s.hits}" })
+        }
+        rule(mut v)
+    }
+}
+
+/// The notice, to the right of the window buttons. It is as wide as its words, so that its answers stay near them.
+fn news(text: str, wide: f32, mut v: ui.View<Msg>) {
+    let left = STRIP_X - 12.0
+    let w = std.num.max<f32>(std.num.min<f32>(totem.width_of(text) + 160.0, wide - left), 0.0)
+    v.row("news", ui.Box { pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        totem.notice(mut v, "notice", text, w) { mut v =>
+            totem.action(mut v, "undo", "UNDO", totem.Action {}, .Desk(.Undo))
+            totem.action(mut v, "ok", "OK", totem.Action {}, .Desk(.Dismiss))
+        }
+    }
+}
+
+fn quiet(mut v: ui.View<Msg>, key: str, text: str) { totem.label(mut v, key, text, totem.Label { tone: .Muted, even: true }) }
+
+fn rule(mut v: ui.View<Msg>) {
+    let line = v.style(ui.Style { bg: .Some(totem.Tone.Line.color()) })
+    v.col("rule", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => () }
+}
+
+/// What lies over the window.
+fn over(s: State, mut v: ui.View<Msg>) {
+    if s.desk.more {
+        let stops = totem.menu(mut v, "more", 24.0 + TAG_W + 8.0, ROW * 2.0, MENU_W, .Desk(.More(false))) { mut v =>
+            for i in 0..3u64 { totem.entry(mut v, "speed$i", SPEEDS[i], MENU_W - 2.0, totem.Entry { lamp: .Some(s.desk.speed == i) }, .Desk(.Speed(i))) }
+            totem.entry(mut v, "export", "EXPORT", MENU_W - 2.0, totem.Entry { note: "SOON", disabled: true }, .Desk(.Nothing))
+            totem.entry(mut v, "clear", "CLEAR TRAIL", MENU_W - 2.0, totem.Entry { note: "${s.trail.len()}", danger: true, disabled: s.trail.len() == 0 }, .Desk(.Ask))
+        }
+        stops.keys(mut v) { id => .Desk(.Go(id)) }
+    }
+    if s.desk.asks {
+        let stops = totem.dialog(mut v, "ask", "CLEAR THE TRAIL?", 420.0, .Some(.Desk(.Keep)), { mut v =>
+            totem.action(mut v, "keep", "KEEP IT", totem.Action { weight: .Default }, .Desk(.Keep))
+            totem.action(mut v, "clear", "CLEAR", totem.Action { weight: .Danger }, .Desk(.Clear))
+        }) { mut v =>
+            totem.paragraph(mut v, "why", "The pad forgets the ${s.trail.len()} places it has been. Where it is now stays, and so do all the other instruments.", 388.0, .Paper)
+        }
+        stops.keys(mut v) { id => .Desk(.Go(id)) }
+    }
+}
+
+fn desk(d: Desk, mut v: ui.View<Msg>) {
+    v.col("desk", ui.Box { w: .Hug, gap: 28.0 }) { mut v =>
+        row(mut v, "desk-1") { mut v =>
+            cell(mut v, "ACTION", 150.0) { mut v =>
+                totem.action(mut v, "normal", "PLAY", totem.Action {}, .Desk(.Nothing))
+                totem.action(mut v, "default", "SAVE", totem.Action { weight: .Default }, .Desk(.Nothing))
+                totem.action(mut v, "danger", "ERASE", totem.Action { weight: .Danger }, .Desk(.Nothing))
+                totem.action(mut v, "off", "LOCKED", totem.Action { disabled: true }, .Desk(.Nothing))
+            }
+            cell(mut v, "TICK / LAMP", 150.0) { mut v =>
+                totem.tick(mut v, "loop", "LOOP TAPE", d.loops, .Desk(.Loop))
+                totem.lamp(mut v, "mute", "MONITOR", !d.mute, .Desk(.Mute))
+            }
+            cell(mut v, "TABS / FILTERS", 260.0) { mut v =>
+                totem.tabs(mut v, "tabs", ["TAPES", "MAKERS", "KINDS"], d.section) { i => .Desk(.Section(i)) }
+                let words: [str; 3] = ["DRONE", "LOOP", "FIELD"]
+                totem.filters(mut v, "filters", [totem.Filter { name: words[i].clone(), on: d.kinds[i] } for i in 0..3u64]) { i => .Desk(.Kind(i)) }
+            }
+            cell(mut v, "SEARCH", 200.0) { mut v => totem.search(mut v, "find", "Find a tape", d.find, 200.0) { move t => .Desk(.Find(move t)) } }
+            cell(mut v, "HINT", 110.0) { mut v => pictures(d, mut v) }
+        }
+        row(mut v, "desk-2") { mut v =>
+            cell(mut v, "TITLE", 220.0) { mut v =>
+                totem.title(mut v, "big", "Slow Tide", .Big)
+                totem.title(mut v, "huge", "Radio", .Huge)
+            }
+            cell(mut v, "PARAGRAPH", 240.0) { mut v =>
+                totem.paragraph(mut v, "words", "A paragraph breaks its words over as many lines as it needs, and cuts a word only when it is longer than a line.", 240.0, .Muted)
+            }
+            cell(mut v, "CARD / TIES", 520.0) { mut v => cards(mut v, "cards", d.card) { i => .Desk(.Card(i)) } }
+        }
+    }
+}
+
+/// Two pictures without words. Each shows its name under the pointer, and while the keyboard is on it.
+fn pictures(d: Desk, mut v: ui.View<Msg>) {
+    v.stack("pictures", ui.Box { w: .Fixed(110.0), h: .Fixed(50.0) }) { mut v =>
+        let edge = v.style(ui.Style {
+            bg: .Some(totem.Tone.Panel.color()), border_w: 1.0, border: .Some(totem.Tone.Line.color()), pressed_border: .Some(totem.Tone.Blue.color())
+            hover_bg: .Some(totem.Tone.Lift.color()), pressed_bg: .Some(totem.Tone.Lift.color()), font: ui.Font.sized(0.0, 0)
+        })
+        let names: [str; 2] = ["Play", "Record"]
+        for i in 0..2u64 {
+            let x = 8.0 + i.to_f32() * 48.0
+            v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.button_box("picture", names[i], .Fixed(27.0), .Fixed(27.0), edge, .Desk(.Nothing))
+                totem.watch_focus(mut v) { here => .Desk(.Named(i, here)) }
+                totem.surface(mut v, "art", 27.0, 27.0) { mut v =>
+                    if i == 0 { totem.sprite(mut v, 3.0, 3.0, totem.art.PLAY, .Green) } else { totem.px(mut v, 9.0, 9.0, 9.0, 9.0, .Red) }
+                }
+                v.decorative()
+            }
+            if v.hover_within(v.scope_id().index(i)) || d.named == .Some(i) { totem.hint(mut v, "name$i", x + 13.0, 31.0, names[i]) }
+        }
+    }
+}
+
+/// Two cards tied to a tape reel.
+pub fn cards<Msg>(mut v: ui.View<Msg>, key: str, open: Option<u64>, on: |u64| -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed(520.0), h: .Fixed(110.0) }) { mut v =>
+        totem.surface(mut v, "reel", 520.0, 110.0) { mut v =>
+            totem.outline(mut v, 340.0, 8.0, 160.0, 88.0, .Line)
+            for x in [372.0f32, 436.0] {
+                totem.outline(mut v, x, 32.0, 33.0, 33.0, .Muted)
+                totem.px(mut v, x + 13.0, 45.0, 7.0, 7.0, .Muted)
+            }
+        }
+        let names: [str; 2] = ["LEFT REEL", "RIGHT REEL"]
+        let tops: [f32; 2] = [0.0, if open == .Some(0) { 58.0 } else { 27.0 }]
+        let to: [f64; 2] = [388.0, 452.0]
+        totem.ties(mut v, "ties", 520.0, 110.0, [totem.Tie {
+            card: totem.Point { x: 236.0, y: tops[i].to_f64() + 9.5 }, to: totem.Point { x: to[i] + 0.5, y: 48.5 }, lit: open == .Some(i)
+        } for i in 0..2u64])
+        for i in 0..2u64 {
+            v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: tops[i], right: 0.0, bottom: 0.0 } }) { mut v =>
+                totem.card(mut v, "card", names[i], if i == 0 { "4 MIN" } else { "12 MIN" }, totem.Card { open: open == .Some(i), faded: open.is_some() && open != .Some(i) }, on(i)) { mut v =>
+                    if open == .Some(i) {
+                        v.col("in", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => totem.label(mut v, "note", "WOUND TIGHT", totem.Label { tone: .Muted, even: true }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Answers the window parts. `cmds.focus` is what moves the keyboard: into what opens, and back to the
+/// button that opened it.
+fn State.answer(mut s: State, move d: Do, mut cmds: ui.Cmds<Msg>) {
+    match move d {
+        .Ask => {
+            s.desk.more = false
+            s.desk.asks = true
+            cmds.focus(totem.answer_of(asking(), "keep"))
+        }
+        .Keep => { s.desk.asks = false; cmds.focus(in_bar("ask")) }
+        .Clear => {
+            s.desk.asks = false
+            s.desk.kept = std.mem.take(mut s.trail)
+            s.desk.notice = "The trail is clear."
+            // Its button is off now, so the keyboard goes to what can be done next.
+            cmds.focus(undo_at())
+        }
+        .Undo => { s.trail = std.mem.take(mut s.desk.kept); s.desk.notice = ""; cmds.focus(in_bar("ask")) }
+        .Dismiss => { s.desk.notice = ""; cmds.focus(in_bar("more")) }
+        .More(open) => { s.desk.more = open; cmds.focus(if open { totem.entry_of(choosing(), "speed0") } else { in_bar("more") }) }
+        .Speed(i) => { s.desk.speed = i; s.desk.more = false; cmds.focus(in_bar("more")) }
+        .Go(id) => cmds.focus(id)
+        .Section(i) => { s.desk.section = i; cmds.focus(totem.tab_of(on_desk("desk-1", "TABS / FILTERS").child("tabs"), i)) }
+        .Kind(i) => s.desk.kinds[i] = !s.desk.kinds[i]
+        .Find(t) => {
+            // The cross goes away with the text, so the keyboard returns to the field.
+            if t.len() == 0 { cmds.focus(totem.focus_of(on_desk("desk-1", "SEARCH").child("find"))) }
+            s.desk.find = move t
+        }
+        .Loop => s.desk.loops = !s.desk.loops
+        .Mute => s.desk.mute = !s.desk.mute
+        .Card(i) => s.desk.card = if s.desk.card == .Some(i) { .None } else { .Some(i) }
+        .Named(i, here) => { if here { s.desk.named = .Some(i) } else if s.desk.named == .Some(i) { s.desk.named = .None } }
+        .Nothing => {}
+    }
+}

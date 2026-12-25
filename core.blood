@@ -13,7 +13,7 @@ pub const PLOT: f32 = 128.0
 const SNUG: f32 = 7.75
 const TIGHT: f32 = 7.875
 /// How much ink a disabled control keeps.
-priv const DISABLED: f32 = 0.44
+const DISABLED: f32 = 0.44
 priv const ZERO: std.text.Char = std.text.Char('0')
 
 /// The kit's inks. Components take a `Tone`, never a raw color.

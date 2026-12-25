@@ -1,0 +1,175 @@
+/// The small parts an ordinary window needs: low buttons, boxes, lamps, tabs and a search field.
+namespace totem
+
+/// The id to hand to `cmds.focus` for a small part: `at` is where the part is, such as
+/// `ui.key("root").child("bar").child("delete")`. It works for `action`, `tick`, `lamp`, `search`,
+/// `entry` and `card`. Only an app's `on` can move the keyboard.
+@budget(max_heap_allocs: 0)
+pub fn focus_of(at: ui.Id) -> ui.Id { at.child("press").child("action") }
+
+/// What a button is for.
+@derive(Copy, Eq, Show)
+pub enum Weight {
+    Normal
+    /// The one Enter presses in a dialog.
+    Default
+    /// It deletes something.
+    Danger
+}
+
+@derive(Copy, Eq, Show)
+pub struct Action { pub weight: Weight = .Normal, pub disabled: bool = false }
+
+/// Height of `action`, `tick`, `lamp` and `entry`.
+const LOW: f32 = 19.0
+/// Marks the seat of a `Default` action, so that a dialog can find it.
+const DEFAULT: str = "totem:default"
+
+/// A button 19 points high, for bars, rows and dialogs. `button` is the big one.
+pub fn action<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: Action, move msg: Msg) {
+    let w = width_of(name) + 32.0
+    let off = opts.disabled
+    let seat = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(LOW) })
+    layer(mut v, if opts.weight == .Default { DEFAULT } else { "idle" }, if off { .Always } else { .Idle }) { mut v => action_art(mut v, name, w, opts.weight, .Idle, off) }
+    if off { let _ = move msg; silent(mut v, name, "", 0) } else {
+        layer(mut v, "hover", .Hover) { mut v => action_art(mut v, name, w, opts.weight, .Hover, false) }
+        layer(mut v, "down", .Press) { mut v => action_art(mut v, name, w, opts.weight, .Press, false) }
+        press_area(mut v, name, .Blue, false, move msg) { mut _v => () }
+    }
+    v.end(move seat)
+}
+
+/// Names something disabled for a screen reader.
+fn silent<Msg>(mut v: ui.View<Msg>, name: str, note: str, flags: u8) {
+    speak(mut v, name)
+    v.describe(ui.DISABLED | flags, note)
+}
+
+priv fn action_art<Msg>(mut v: ui.View<Msg>, name: str, w: f32, weight: Weight, when: When, off: bool) {
+    let accent: Tone = if weight == .Danger { .Red } else { .Pink }
+    let solid = weight == .Default || when == .Press
+    if solid { dab(mut v, 0.0, 1.0, w, 17.0, if when == .Idle { .Paper } else { accent }, off) }
+    let bracket: Tone = if solid { .Ink } else { accent }
+    let text: Tone = if solid { .Ink } else if when == .Hover || weight == .Danger { accent } else { .Paper }
+    let y: f32 = if when == .Press { 4.0 } else { 3.0 }
+    ink_in(mut v, 4.0, y, "[", bracket.shade(off), CELL)
+    ink_in(mut v, 16.0, y, name, text.shade(off), CELL)
+    ink_in(mut v, w - 12.0, y, "]", bracket.shade(off), CELL)
+}
+
+/// A box to tick, with its words. `msg` asks for the other state.
+pub fn tick<Msg>(mut v: ui.View<Msg>, key: str, label: str, ticked: bool, move msg: Msg) { marked(mut v, key, label, ticked, false, move msg) }
+
+/// A lamp to press, for something that goes on or off right away.
+pub fn lamp<Msg>(mut v: ui.View<Msg>, key: str, label: str, lit: bool, move msg: Msg) { marked(mut v, key, label, lit, true, move msg) }
+
+priv fn marked<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, bulb: bool, move msg: Msg) {
+    let seat = v.open_stack(key, ui.Box { w: .Fixed(width_of(label) + 25.0), h: .Fixed(LOW) })
+    press_area(mut v, label, .Blue, true, move msg) { mut v => v.describe_switch(on) }
+    for over in [false, true] {
+        layer(mut v, if over { "over" } else { "idle" }, if over { .Over } else { .Idle }) { mut v =>
+            cube(mut v, 4.0, 5.0, on, if bulb { .Green } else { .Paper }, if over { .Paper } else { .Muted })
+            ink(mut v, 21.0, 3.0, label, .Paper)
+        }
+    }
+    v.end(move seat)
+}
+
+/// The id to hand to `cmds.focus` for one of the `tabs` at `at`.
+@budget(max_heap_allocs: 0)
+pub fn tab_of(at: ui.Id, i: u64) -> ui.Id { focus_of(at.index(i)) }
+
+/// Words to choose one from, such as the sections of a window. Arrow keys, Home and End choose. The
+/// keyboard stays on the word it was on, so answer with `cmds.focus(totem.tab_of(at, i))` too.
+pub fn tabs<Msg>(mut v: ui.View<Msg>, key: str, names: [str], selected: u64, on: |u64| -> Msg) {
+    let n = names.len()
+    v.row(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for i in 0..n {
+            word(mut v, i, names[i], i == selected, false, on(i)) { mut v =>
+                v.on_input { move ev =>
+                    // Without a choice yet, the arrows come in from the ends.
+                    let to: u64 = match plain_key(ev) {
+                        .Some(.Left) => if selected > 0 { std.num.min<u64>(selected, n) - 1 } else { 0 }
+                        .Some(.Right) => if selected < n { std.num.min<u64>(selected + 1, n - 1) } else { 0 }
+                        .Some(.Home) => 0
+                        .Some(.End) => n - 1
+                        _ => return .Pass
+                    }
+                    if to == selected { .Take } else { .Send(on(to)) }
+                }
+            }
+        }
+    }
+}
+
+/// A word that narrows a list down while it is on.
+@derive(Eq, Show)
+pub struct Filter { pub name: str, pub on: bool = false }
+
+/// Words that each switch on and off. `on` gets the one that was pressed.
+pub fn filters<Msg>(mut v: ui.View<Msg>, key: str, items: [Filter], on: |u64| -> Msg) {
+    v.row(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for i in 0..items.len() { word(mut v, i, items[i].name, items[i].on, true, on(i)) { mut _v => () } }
+    }
+}
+
+@inline
+priv fn word<Msg>(mut v: ui.View<Msg>, i: u64, name: str, lit: bool, toggles: bool, move msg: Msg, keys: |mut ui.View<Msg>| -> ()) {
+    let w = width_of(name) + 8.0
+    v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(17.0) }) { mut v =>
+        layer(mut v, "idle", .Idle) { mut v =>
+            if lit { px(mut v, 0.0, 0.0, w, 17.0, .Paper) }
+            ink(mut v, 4.0, 2.0, name, if lit { .Ink } else { .Muted })
+        }
+        layer(mut v, "over", .Over) { mut v =>
+            px(mut v, 0.0, 0.0, w, 17.0, if lit { .Paper } else { .Panel })
+            ink(mut v, 4.0, 2.0, name, if lit { .Ink } else { .Paper })
+        }
+        press_area(mut v, name, .Blue, false, move msg) { mut v =>
+            if toggles { v.describe_switch(lit) } else { v.describe(if lit { ui.SELECTED } else { 0 }, "") }
+            keys(mut v)
+        }
+    }
+}
+
+/// One line to search with, low enough for a bar. `hint` stands in the empty field. The cross and
+/// Escape send an empty text.
+pub fn search<Msg>(mut v: ui.View<Msg>, key: str, hint: str, text: str, width: f32, on: |move str| -> Msg) {
+    let any = text.len() > 0
+    control(mut v, key, width, 23.0) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(Tone.Panel.color()), hover_bg: .Some(Tone.Panel.color()), pressed_bg: .Some(Tone.Panel.color())
+            border_w: 1.0, border: .Some(Tone.Line.color()), hover_border: .Some(Tone.Muted.color()), pressed_border: .Some(Tone.Blue.color())
+            color: .Some((if any { Tone.Paper } else { Tone.Muted }).color()), caret_ink: .Some(Tone.Blue.color())
+            pad: ui.Insets { left: 7.0, top: 5.0, right: if any { 24.0 } else { 7.0 }, bottom: 5.0 }, font: ui.Font.sized(11.0, FIELD_FACE)
+        })
+        // In the same place as every other part's button, for `focus_of`.
+        v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.field("action", hint, text, ui.FieldSpec { w: .Fill, h: .Fill, style }) { move t => on(move t) }
+            v.on_input { move ev => if any && plain_key(ev) is .Some(.Escape) { .Send(on("")) } else { .Pass } }
+        }
+        if any {
+            v.stack("clear", ui.Box { w: .Hug, pad: ui.Insets { left: width - 21.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                control(mut v, "cross", 19.0, 19.0) { mut v =>
+                    layer(mut v, "idle", .Idle) { mut v => ink(mut v, 6.0, 3.0, "×", .Muted) }
+                    layer(mut v, "over", .Over) { mut v => ink(mut v, 6.0, 3.0, "×", .Pink) }
+                    hit(mut v, "Clear", .Some(.Blue), false, on(""))
+                }
+            }
+        }
+    }
+}
+
+/// How large a `title` is: 22 or 33 points.
+@derive(Copy, Eq, Show)
+pub enum Size { Big, Huge }
+
+/// A heading. Both sizes land on the pixel grid.
+pub fn title<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: Size) {
+    let n: f32 = match size { .Big => 2.0, .Huge => 3.0 }
+    let w = width_of(text) * n
+    surface(mut v, key, w, LINE * n) { mut v =>
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0 - LEAN, w + CELL * n, LINE * n), color: Tone.Paper.color(), font: ui.Font.sized(11.0 * n, FIELD_FACE) })
+        speak(mut v, text)
+    }
+}
