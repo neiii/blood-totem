@@ -29,7 +29,7 @@ pub enum Tone {
     Chosen
     /// The open tab, and the lit word of `tabs`.
     Front
-    /// A `Default` button, a ticked box, a chosen radio dot, and the line along the open tab.
+    /// A `Default` button, a ticked box and a chosen radio dot.
     Main
     /// Outline of a dialog, a menu and an open card.
     Edge

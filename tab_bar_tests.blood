@@ -102,40 +102,52 @@ fn middle(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
 }
 
 fn layout(s: State) -> totem.TabLayout {
-    let place: Option<u64> = .None
-    for i in 0..s.tabs.len() { if s.open == .Some(s.tabs[i].id) { place = .Some(i) } }
-    totem.tab_layout(s.tabs.len(), place, s.width, s.bar.kept)
+    totem.tab_layout(s.tabs.len(), s.width, s.bar.kept)
+}
+
+fn place(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(node) = w.slab.v.decl.find(id) else { return ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+    w.slab.shown.presented[node.to_u64()]
 }
 
 /// The middle of a tab, and of its cross, while the bar isn't scrolled.
 fn on_tab(s: State, i: u64) -> f32 { layout(s).x(i) + 15.0 }
-fn on_cross(s: State, i: u64) -> f32 { layout(s).x(i) + layout(s).width(i) - 9.0 }
+fn on_cross(s: State, i: u64) -> f32 { layout(s).x(i) + layout(s).each - 9.0 }
 
 /// The tab the bar marks for the keyboard.
 fn marked(s: State) -> u64 { if s.bar.keys && s.tabs.len() > 0 { s.tabs[s.bar.place(s.tabs, s.open)].id } else { 0 } }
 
 // Widths
 
-test "tabs share the room, and shrink to their picture when it gets tight" {
-    for (n, others, whole) in [(1u64, 176.0f32, 270.0f32), (3, 176.0, 630.0), (4, 176.0, 810.0), (6, 113.0, 855.0), (7, 36.0, 510.0), (15, 36.0, 830.0), (16, 36.0, 870.0)] {
-        let l = totem.tab_layout(n, .Some(0), 900.0, .None)
-        assert l.wide == 270.0 && l.each == others && l.whole() == whole
-        assert l.counted == (n >= 4) && l.room == (if n >= 4 { 856.0 } else { 900.0 })
-        assert (l.most() > 0.0) == (n >= 16)
+test "tabs are equally wide, shrink together, and scroll when it gets tight" {
+    for (n, each, whole) in [(1u64, 176.0f32, 176.0f32), (3, 176.0, 532.0), (4, 176.0, 710.0), (6, 140.0, 850.0), (7, 120.0, 852.0), (9, 92.0, 844.0), (10, 88.0, 898.0), (25, 88.0, 2248.0)] {
+        let l = totem.tab_layout(n, 900.0, .None)
+        assert l.each == each && l.whole() == whole
+        assert l.counted == (n >= 4) && l.room == (if n >= 4 { 852.0 } else { 900.0 })
+        assert (l.most() > 0.0) == (n >= 10)
     }
 }
 
-test "without an open tab, and in a narrow bar, everything still fits" {
-    let l = totem.tab_layout(6, .None, 900.0, .None)
-    assert l.each == 139.0 && l.whole() <= l.room
-    let narrow = totem.tab_layout(1, .Some(0), 200.0, .None)
-    assert narrow.wide == 200.0 && narrow.whole() == 200.0
-    let two = totem.tab_layout(2, .Some(1), 200.0, .None)
-    assert two.wide == 200.0 && two.each == 36.0 && two.most() == 40.0
-    for n in [0u64, 1, 5] {
-        for wide in [0.0f32, 10.0, 44.0] { assert totem.tab_layout(n, .None, wide, .None).room >= 0.0 }
+test "opening a tab moves none of them" {
+    for n in [3u64, 7, 12] {
+        let s = many(n, 1)
+        let w = open(s)
+        let was = layout(s).each
+        for i in 0..std.num.min<u64>(n, 8) {
+            let x = place(w, strip().child("tabs").index(i + 1)).x
+            click(mut w, mut s, on_tab(s, i), 10.0)
+            assert s.open == .Some(i + 1) && layout(s).each == was && place(w, strip().child("tabs").index(i + 1)).x == x
+        }
     }
-    assert totem.tab_layout(0, .None, 900.0, .None).whole() == 0.0
+}
+
+test "in a narrow bar and with none open everything still fits" {
+    let narrow = totem.tab_layout(1, 60.0, .None)
+    assert narrow.each == 60.0 && narrow.whole() == 60.0
+    for n in [0u64, 1, 5] {
+        for wide in [0.0f32, 10.0, 44.0] { assert totem.tab_layout(n, wide, .None).room >= 0.0 }
+    }
+    assert totem.tab_layout(0, 900.0, .None).whole() == 0.0
 }
 
 test "a bar that is too narrow keeps the open tab and the keyboard's in view" {
@@ -227,7 +239,7 @@ test "three closes in a row without moving the pointer take three tabs" {
     let x = on_cross(s, 2)
     move_to(mut w, mut s, x, 10.0)
     for _ in 0..3u64 { send(mut w, mut s, .Down { x, y: 10.0 }); send(mut w, mut s, .Up { x, y: 10.0 }) }
-    assert s.did == ["close 3", "close 4", "close 5"] && layout(s).each == 113.0
+    assert s.did == ["close 3", "close 4", "close 5"] && layout(s).each == 140.0
     // Once the pointer leaves, the others grow again.
     move_to(mut w, mut s, 500.0, 300.0)
     assert layout(s).each == 176.0
@@ -444,10 +456,10 @@ test "without an open tab the list can't close the others" {
 
 test "the bar and its tabs say what they are" {
     let s = many(3, 2)
-    s.tabs[1] = totem.Tab { id: 2, title: "Slow Tide", note: "4 min", mark: "saved", going: .Part(0.4) }
+    s.tabs[1] = totem.Tab { id: 2, title: "Slow Tide", note: "4 min", going: .Part(0.4) }
     let w = open(s)
     focus(mut w, mut s)
-    let words = "Slow Tide, 4 min, 2 of 3, open, saved, 40 percent"
+    let words = "Slow Tide, 4 min, 2 of 3, open, 40 percent"
     assert w.a11y.speak(strip()) == "group, Open tapes: $words"
     let node = strip().child("tabs").index(2)
     assert w.a11y.speak(node.child("text")) == "$words, text, selected"
@@ -459,18 +471,49 @@ test "the bar and its tabs say what they are" {
     }
 }
 
-test "a shrunk tab shows its title under the pointer, and has no cross" {
+/// The letters painted on the bar between two places.
+fn letters(w: ui.Scene<Msg>, layer: str, from: f32, to: f32) -> str {
+    let .Some(node) = w.slab.v.decl.find(strip().child("tabs").child(layer)) else { return "no layer" }
+    let out: str = ""
+    for p in w.slab.v.decl.paint_texts {
+        let at = p.byte_off.to_u64()
+        if p.node == node && p.x >= from && p.x < to { out.push(std.text.from_utf8_slice(w.slab.v.decl.bytes[at..at + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" }) }
+    }
+    out
+}
+
+test "a narrow tab shows its whole title and its cross only under the pointer" {
     let s = many(10, 1)
+    s.tabs[4] = totem.Tab { id: 5, title: "Copper Engine" }
     let w = open(s)
     let hint = root().child("page").child("tabs").child("name")
+    let (from, to) = (layout(s).x(4), layout(s).x(5))
+    assert letters(w, "ground", from, to) == "Copper" && w.slab.v.decl.find(hint) is .None
     move_to(mut w, mut s, on_tab(s, 4), 10.0)
-    assert w.slab.v.decl.find(hint) is .Some(_)
-    assert !layout(s).crossed(4) && layout(s).crossed(0)
-    // Where a cross would be, a click opens.
+    assert letters(w, "ground", from, to) == "Copper×" && w.slab.v.decl.find(hint) is .Some(_)
+    // A title that fits needs no hint.
+    move_to(mut w, mut s, on_tab(s, 5), 10.0)
+    assert letters(w, "ground", from, to) == "Copper" && w.slab.v.decl.find(hint) is .None
     click(mut w, mut s, on_cross(s, 4), 10.0)
-    assert s.did == ["open 5"]
-    move_to(mut w, mut s, on_tab(s, 4) + 100.0, 10.0)
-    assert w.slab.v.decl.find(hint) is .None
+    assert s.did == ["close 5"]
+}
+
+test "a wide tab leaves room for the cross, which the open one always shows" {
+    let s = many(3, 1)
+    s.tabs[1] = totem.Tab { id: 2, title: "Copper Engine and Company" }
+    let w = open(s)
+    let l = layout(s)
+    assert letters(w, "ground", l.x(0), l.x(1)) == "Tape 1×" && letters(w, "ground", l.x(1), l.x(2)) == "Copper Engine…"
+    move_to(mut w, mut s, on_tab(s, 1), 10.0)
+    assert letters(w, "ground", l.x(1), l.x(2)) == "Copper Engine…×"
+}
+
+test "a tab only shows a sign when it needs someone" {
+    let s = many(6, 1)
+    let all: [(totem.Going, str); 6] = [(.Idle, ""), (.Waiting, ""), (.Part(0.4), ""), (.Asks, "?"), (.Failed, "!"), (.Idle, "")]
+    for i in 0..6u64 { s.tabs[i] = totem.Tab { id: i + 1, title: "T", going: all[i].0 } }
+    let w = open(s)
+    for i in 0..6u64 { assert letters(w, "over", layout(s).x(i), layout(s).x(i + 1)) == all[i].1 }
 }
 
 // Between two events
@@ -495,7 +538,7 @@ test "a bar that was gone starts afresh" {
     s.tabs = many(10, 0).tabs
     s.open = .Some(1)
     step(mut w, s)
-    assert layout(s).each == 36.0
+    assert layout(s).each == 88.0
     // A drag from before ends with the first sign of the pointer.
     send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
     send(mut w, mut s, .Move { x: 700.0, y: 10.0 })

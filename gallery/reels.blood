@@ -43,7 +43,7 @@ pub fn Reels.colours(r: Reels) -> totem.Theme { r.theme ?? if r.day { totem.Them
 
 fn tab_of_tape(l: Library, i: u64) -> totem.Tab {
     let going: [totem.Going; 6] = [.Part(0.4), .Idle, .Waiting, .Idle, .Asks, .Failed]
-    totem.Tab { id: i, title: l.tapes[i].name.clone(), note: length(l.tapes[i]), mark: if i % 4 == 0 { "saved" } else { "" }, going: going[i % 6] }
+    totem.Tab { id: i, title: l.tapes[i].name.clone(), note: length(l.tapes[i]), going: going[i % 6] }
 }
 
 /// Opens a tape in a tab of its own, or goes to the one it has.
@@ -58,7 +58,7 @@ fn State.open_tape(mut s: State, i: u64) {
 fn tab_row(s: State, wide: f32, mut v: ui.View<Msg>) {
     v.col("tabs", ui.Box { h: .Fixed(TABS_H), pad: ui.Insets.xy(24.0, 4.0) }) { mut v =>
         if s.reels.tabs.len() == 0 { quiet(mut v, "none", "OPEN A TAPE FROM THE SHELF") } else {
-            let shown: Vec<totem.Tab> = [totem.Tab { id: t.id, title: t.title.clone(), note: t.note.clone(), mark: t.mark.clone(), going: t.going, picture: s.reels.covers.find(t.id) } for t in s.reels.tabs]
+            let shown: Vec<totem.Tab> = [totem.Tab { id: t.id, title: t.title.clone(), note: t.note.clone(), going: t.going, picture: s.reels.covers.find(t.id) } for t in s.reels.tabs]
             totem.tab_bar(mut v, "open", "Open tapes", s.reels.bar, shown, s.reels.open, wide - 48.0) { e => .Reel(.Tabs(e)) }
         }
     }

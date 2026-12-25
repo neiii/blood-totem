@@ -97,7 +97,7 @@ fn contents(s: State, mut v: ui.View<Msg>) {
 /// A captioned cell. The gallery is rows of these.
 fn cell(mut v: ui.View<Msg>, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
     v.col(name, ui.Box { w: .Fixed(w), gap: 10.0 }) { mut v =>
-        totem.label(mut v, "caption", name, totem.Label { tone: .Muted })
+        totem.label(mut v, "caption", name, totem.Label { tone: .Muted, even: true })
         body(mut v)
     }
 }

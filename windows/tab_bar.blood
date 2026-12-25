@@ -16,7 +16,8 @@
 /// lives on when a tab scrolls out of view.
 namespace totem
 
-/// What a tab is busy with, as a line along its foot.
+/// What a tab is busy with. The bar only shows the two that need someone: a `?` or a `!` in place of the
+/// picture. The list says all of them, as a word.
 @derive(Copy, Eq, Show)
 pub enum Going {
     Idle
@@ -37,8 +38,6 @@ pub struct Tab {
     pub note: str = ""
     /// Cut to 26 by 17 points times the display's scale.
     pub picture: ui.ImageId = ui.ImageId.none()
-    /// What the green corner means, read aloud, such as "saved". Without a word there is no corner.
-    pub mark: str = ""
     pub going: Going = .Idle
 }
 
@@ -135,14 +134,16 @@ pub enum TabChange {
 }
 
 const TAB_H: f32 = 23.0
-const TAB_GAP: f32 = 4.0
-/// The open tab, the widest any other gets, and the width below which they all shrink to their picture.
-const OPEN_W: f32 = 270.0
+const TAB_GAP: f32 = 2.0
+/// The widest and the narrowest a tab gets. The narrowest still has room for its picture and six letters.
 const WIDEST: f32 = 176.0
-const NARROWEST: f32 = 94.0
-const SMALL: f32 = 36.0
+const NARROWEST: f32 = 88.0
+/// From this width on a title leaves room for the cross. Below it the cross covers its end, but only under the
+/// pointer.
+const ROOMY: f32 = 110.0
 /// The button with the number of tabs, with the gap before it. It is there from this many tabs on.
-const COUNT_W: f32 = 44.0
+const COUNT_W: f32 = 48.0
+const COUNT_GAP: f32 = 8.0
 const COUNT_FROM: u64 = 4
 const TAB_ART: ui.Size = ui.Size { w: 26.0, h: 17.0 }
 /// Room before a tab's picture, and for its cross.
@@ -162,13 +163,11 @@ priv fn tab_place(tabs: [Tab], id: u64) -> Option<u64> {
     .None
 }
 
-/// How wide everything in a bar is.
+/// How wide everything in a bar is. All tabs are equally wide, the open one too, so that none moves when another
+/// one is opened.
 @derive(Copy, Eq, Show)
 struct TabLayout {
     count: u64
-    /// The place of the open tab, which is `wide`. All others are `each`.
-    open: Option<u64>
-    wide: f32
     each: f32
     /// Room for the tabs, before the button with their number.
     room: f32
@@ -176,29 +175,19 @@ struct TabLayout {
 }
 
 @budget(max_heap_allocs: 0)
-fn tab_layout(count: u64, open: Option<u64>, width: f32, kept: Option<f32>) -> TabLayout {
+fn tab_layout(count: u64, width: f32, kept: Option<f32>) -> TabLayout {
     let counted = count >= COUNT_FROM
     let room = std.num.max<f32>(std.f32.floor(width) - (if counted { COUNT_W } else { 0.0 }), 0.0)
-    let wide = std.num.min<f32>(OPEN_W, room)
-    let others = if open.is_some() { count - 1 } else { count }
-    let each: f32 = WIDEST
-    if others > 0 {
-        let taken = (if open.is_some() { wide } else { 0.0 }) + TAB_GAP * (count - 1).to_f32()
-        let share = std.f32.floor((room - taken) / others.to_f32())
-        each = if share < NARROWEST { SMALL } else { std.num.min<f32>(share, WIDEST) }
-    }
-    TabLayout { count, open, wide, each: kept ?? each, room, counted }
+    let n = std.num.max<u64>(count, 1).to_f32()
+    let share = std.f32.floor((room - TAB_GAP * (n - 1.0)) / n)
+    // In a bar with room for less than one, a tab is as wide as the bar.
+    let each = std.num.min<f32>(std.num.clamp<f32>(share, NARROWEST, WIDEST), room)
+    TabLayout { count, each: kept ?? each, room, counted }
 }
-
-@budget(max_heap_allocs: 0)
-fn TabLayout.width(l: TabLayout, i: u64) -> f32 { if l.open == .Some(i) { l.wide } else { l.each } }
 
 /// Left edge of tab `i`, from the start of the whole bar. One past the last is where the next would be.
 @budget(max_heap_allocs: 0)
-fn TabLayout.x(l: TabLayout, i: u64) -> f32 {
-    let before = i.to_f32() * (l.each + TAB_GAP)
-    if l.open is .Some(o) && o < i { before + l.wide - l.each } else { before }
-}
+fn TabLayout.x(l: TabLayout, i: u64) -> f32 { i.to_f32() * (l.each + TAB_GAP) }
 
 @budget(max_heap_allocs: 0)
 fn TabLayout.whole(l: TabLayout) -> f32 { if l.count == 0 { 0.0 } else { l.x(l.count) - TAB_GAP } }
@@ -210,13 +199,9 @@ fn TabLayout.most(l: TabLayout) -> f32 { std.num.max<f32>(l.whole() - l.room, 0.
 /// The scroll position nearest `left` that has tab `i` in view.
 @budget(max_heap_allocs: 0)
 fn TabLayout.reveal(l: TabLayout, i: u64, left: f32) -> f32 {
-    let (x, w) = (l.x(i), l.width(i))
+    let (x, w) = (l.x(i), l.each)
     if x < left { x } else if x + w > left + l.room { x + w - l.room } else { left }
 }
-
-/// Whether tab `i` shows a cross. A shrunk one doesn't.
-@budget(max_heap_allocs: 0)
-fn TabLayout.crossed(l: TabLayout, i: u64) -> bool { l.width(i) >= NARROWEST }
 
 /// What is at `x` of a bar scrolled to `left`.
 @derive(Copy, Eq, Show)
@@ -225,11 +210,11 @@ enum TabZone { Nothing, Tab { i: u64, cross: bool }, Count }
 @budget(max_heap_allocs: 0)
 fn TabLayout.at(l: TabLayout, x: f32, left: f32) -> TabZone {
     if x < 0.0 { return .Nothing }
-    if x >= l.room { return if l.counted && x >= l.room + TAB_GAP && x < l.room + COUNT_W { .Count } else { .Nothing } }
+    if x >= l.room { return if l.counted && x >= l.room + COUNT_GAP && x < l.room + COUNT_W { .Count } else { .Nothing } }
     let at = x + left
     for i in 0..l.count {
-        let end = l.x(i) + l.width(i)
-        if at >= l.x(i) && at < end { return .Tab { i, cross: l.crossed(i) && at >= end - CROSS } }
+        let end = l.x(i) + l.each
+        if at >= l.x(i) && at < end { return .Tab { i, cross: at >= end - CROSS } }
     }
     .Nothing
 }
@@ -237,7 +222,7 @@ fn TabLayout.at(l: TabLayout, x: f32, left: f32) -> TabZone {
 /// The place a dragged tab would get at `x`: in front of tab `i`, or one past the last.
 @budget(max_heap_allocs: 0)
 fn TabLayout.landing(l: TabLayout, x: f32, left: f32) -> u64 {
-    for i in 0..l.count { if x + left < l.x(i) + l.width(i) / 2.0 { return i } }
+    for i in 0..l.count { if x + left < l.x(i) + l.each / 2.0 { return i } }
     l.count
 }
 
@@ -246,7 +231,7 @@ fn TabLayout.landing(l: TabLayout, x: f32, left: f32) -> u64 {
 @budget(max_heap_allocs: 0)
 fn TabBar.scrolled(s: TabBar, l: TabLayout, tabs: [Tab], open: Option<u64>) -> f32 {
     let left = std.num.clamp<f32>(s.left, 0.0, l.most())
-    if open != s.seen && l.open is .Some(i) { left = l.reveal(i, left) }
+    if open != s.seen && open is .Some(id) && tab_place(tabs, id) is .Some(i) { left = l.reveal(i, left) }
     else if s.look is .Some(id) && tab_place(tabs, id) is .Some(i) { left = l.reveal(i, left) }
     std.f32.round(std.num.clamp<f32>(left, 0.0, l.most()))
 }
@@ -384,15 +369,15 @@ priv fn TabBar.pull(mut s: TabBar) {
 /// The bar, 23 points high and `width` wide. `open` is the `id` of the open tab. `label` names the bar for a
 /// screen reader.
 ///
-/// A click opens a tab, its cross or a middle click closes it, and dragging moves it. When there isn't room
-/// for them all, every tab but the open one shrinks to its picture. From four tabs on a button with their number
+/// A click opens a tab, its cross or a middle click closes it, and dragging moves it. All tabs are equally wide, and shrink
+/// together when there are many. Once they are down to a picture and six letters, the bar scrolls. From four tabs on a button with their number
 /// opens the `tab_list`. From the keyboard, Left, Right, Home and End go to a tab, Enter opens it, Delete closes
 /// it, Alt with Left or Right moves it, and Down opens the list.
 pub fn tab_bar<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TabBar, tabs: [Tab], open: Option<u64>, width: f32, on: |TabEdit| -> Msg) {
     let place: Option<u64> = if open is .Some(id) { tab_place(tabs, id) } else { .None }
     // One that isn't among the tabs counts as none.
     let open: Option<u64> = if place.is_some() { open } else { .None }
-    let l = tab_layout(tabs.len(), place, width, s.kept)
+    let l = tab_layout(tabs.len(), width, s.kept)
     let left = s.scrolled(l, tabs, open)
     let mark: Option<u64> = if s.keys && tabs.len() > 0 { .Some(s.place(tabs, open)) } else { .None }
     let over: TabZone = if s.over is .Some(x) && s.drag is .None && !s.listed { l.at(x, left) } else { .Nothing }
@@ -401,12 +386,12 @@ pub fn tab_bar<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TabBar, tabs: 
     let strip = v.open_stack("strip", ui.Box { w: .Fixed(wide), h: .Fixed(TAB_H) })
     clipped(mut v, "tabs", l.room, TAB_H) { mut v =>
         surface(mut v, "ground", l.room, TAB_H) { mut v =>
-            for i in 0..tabs.len() { if l.shows(i, left) { tab_art(mut v, l.x(i) - left, l.width(i), tabs[i], l.open == .Some(i), over, i) } }
+            for i in 0..tabs.len() { if l.shows(i, left) { tab_art(mut v, l.x(i) - left, l.each, tabs[i], place == .Some(i), over, i) } }
         }
         v.decorative()
-        for i in 0..tabs.len() { if l.shows(i, left) { tab_node(mut v, l.x(i) - left, l.width(i), tabs, i, l) } }
+        for i in 0..tabs.len() { if l.shows(i, left) { tab_node(mut v, l.x(i) - left, l.each, tabs, i, place == .Some(i)) } }
         surface(mut v, "over", l.room, TAB_H) { mut v =>
-            for i in 0..tabs.len() { if l.shows(i, left) { tab_top(mut v, l.x(i) - left, l.width(i), tabs[i], l.open == .Some(i), mark == .Some(i)) } }
+            for i in 0..tabs.len() { if l.shows(i, left) { sign_art(mut v, l.x(i) - left + NEAR, 3.0, tabs[i].going, place == .Some(i)); if mark == .Some(i) { key_frame(mut v, l.x(i) - left, 0.0, l.each, TAB_H) } } }
             if s.drag is .Moving { id, x, .. } && tab_place(tabs, id).is_some() {
                 let at = l.x(l.landing(x, left)) - left - 3.0
                 px(mut v, std.num.clamp<f32>(at, 0.0, std.num.max<f32>(l.room - 2.0, 0.0)), 0.0, 2.0, TAB_H, .Blue)
@@ -414,35 +399,62 @@ pub fn tab_bar<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TabBar, tabs: 
         }
         v.decorative()
     }
-    if l.counted { count_button(mut v, l.room + TAB_GAP, tabs.len(), over == .Count || s.listed) }
+    if l.counted { count_button(mut v, l.room + COUNT_GAP, tabs.len(), over == .Count || s.listed) }
     v.end(move strip)
     v.on_input { move ev =>
         match bar_input(s, tabs, open, l, left, ev) { .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass }
     }
     if tabs.len() > 0 { v.describe(0, bar_words(label, tabs, open, s.place(tabs, open))) } else { v.describe(0, label) }
-    if over is .Tab { i, .. } && !l.crossed(i) { hint(mut v, "name", l.x(i) - left + l.width(i) / 2.0, TAB_H + 4.0, tabs[i].title) }
+    if over is .Tab { i, .. } && width_of(tabs[i].title) > title_room(l.each) { hint(mut v, "name", l.x(i) - left + l.each / 2.0, TAB_H + 4.0, tabs[i].title) }
     v.end(move group)
 }
 
 /// Whether any of tab `i` is in view.
 @budget(max_heap_allocs: 0)
-priv fn TabLayout.shows(l: TabLayout, i: u64, left: f32) -> bool { l.x(i) + l.width(i) > left && l.x(i) < left + l.room }
+priv fn TabLayout.shows(l: TabLayout, i: u64, left: f32) -> bool { l.x(i) + l.each > left && l.x(i) < left + l.room }
 
-/// Everything of a tab that goes under its picture.
+/// Room for the title in a tab `w` wide.
+@budget(max_heap_allocs: 0)
+fn title_room(w: f32) -> f32 {
+    std.num.max<f32>(w - NEAR - TAB_ART.w - 6.0 - (if w >= ROOMY { CROSS + 2.0 } else { 3.0 }), 0.0)
+}
+
+/// Everything of a tab but its picture.
 priv fn tab_art<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, t: Tab, open: bool, over: TabZone, i: u64) {
     let (lit, cross): (bool, bool) = if over is .Tab { i: at, cross } && at == i { (true, cross) } else { (false, false) }
     let ground: Tone = if open { .Front } else if lit { .Lift } else { .Panel }
+    let words: Pen = if open { .On(.Front) } else { .Text(.Paper) }
     px(mut v, x, 0.0, w, TAB_H, ground)
     if t.picture.is_none() { px(mut v, x + NEAR, 3.0, TAB_ART.w, TAB_ART.h, if ground == .Lift { .Line } else { .Lift }) }
-    if w < NARROWEST { return }
-    let from = x + NEAR + TAB_ART.w + 6.0
-    let room = std.num.max<f32>(x + w - CROSS - 2.0 - from, 0.0)
-    // The title goes first: the note gets no more than a third.
-    let note_w = if open { std.f32.floor(std.num.min<f32>(width_of(t.note), room / 3.0) / CELL) * CELL } else { 0.0 }
-    let words: Pen = if open { .On(.Front) } else { .Text(.Paper) }
-    say_in(mut v, from, 5.0, room - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), t.title, words)
-    say_in(mut v, from + room - note_w, 5.0, note_w, t.note, words)
-    cross_art(mut v, x + w - CROSS, 0.0, if open { .On(.Front) } else if lit { .Text(.Paper) } else { .Text(.Muted) }, cross)
+    let cols = (title_room(w) / CELL).to_u64()
+    // Where it is tight, a letter says more than the mark for a cut.
+    let title = if w >= ROOMY { fit(t.title, cols) } else { first_cells(t.title, cols) }
+    say_in(mut v, x + NEAR + TAB_ART.w + 6.0, 5.0, width_of(title), title, words)
+    if !lit && !(open && w >= ROOMY) { return }
+    if w < ROOMY { px(mut v, x + w - CROSS, 0.0, CROSS, TAB_H, ground) }
+    cross_art(mut v, x + w - CROSS, 0.0, words, cross)
+}
+
+/// As much of `text` as fits in `cols` cells, without a mark for the cut.
+fn first_cells(text: str, cols: u64) -> str {
+    let (at, used): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        used += std.text.grapheme_width(text[at..next])
+        if used > cols { break }
+        at = next
+    }
+    text[0..at].clone()
+}
+
+/// The sign that stands in place of the picture while a tab needs someone.
+priv fn sign_of(going: Going) -> str { match going { .Asks => "?", .Failed => "!", _ => "" } }
+
+priv fn sign_art<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, going: Going, open: bool) {
+    let sign = sign_of(going)
+    if sign.len() == 0 { return }
+    if open { dab_on(mut v, x, y, TAB_ART.w, TAB_ART.h, .Front, false) } else { px(mut v, x, y, TAB_ART.w, TAB_ART.h, .Paper) }
+    say_in(mut v, x + 9.0, y + 2.0, CELL, sign, if open { .Fill(.Front) } else { .On(.Paper) })
 }
 
 /// A cross 18 points wide in a line 23 high, on pink while the pointer is on it.
@@ -451,46 +463,25 @@ priv fn cross_art<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, pen: Pen, lit: bool)
     say_in(mut v, x + 5.0, y + 5.0, CELL, "×", if lit { .On(.Pink) } else { pen })
 }
 
-/// Everything of a tab that goes over its picture.
-priv fn tab_top<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, t: Tab, open: bool, marked: bool) {
-    if open { px(mut v, x, 0.0, w, 2.0, .Main) }
-    if t.mark.len() > 0 { for r in 0..6u64 { px(mut v, x, r.to_f32(), 6.0 - r.to_f32(), 1.0, .Green) } }
-    going_line(mut v, x, TAB_H - 2.0, w, t.going)
-    if marked { key_frame(mut v, x, 0.0, w, TAB_H) }
-}
-
-/// The line along the foot of a tab.
-priv fn going_line<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, going: Going) {
-    match going {
-        .Idle => {}
-        .Waiting => { let at: f32 = 0.0; while at < w { px(mut v, x + at, y, std.num.min<f32>(3.0, w - at), 2.0, .Muted); at += 6.0 } }
-        .Part(share) => px(mut v, x, y, std.f32.round(w * share_of(share)), 2.0, .Green)
-        .Asks => px(mut v, x, y, w, 2.0, .Blue)
-        .Failed => px(mut v, x, y, w, 2.0, .Red)
-    }
-}
-
 /// From 0 to 1, whatever comes in.
 @budget(max_heap_allocs: 0)
 priv fn share_of(x: f32) -> f32 { if std.f32.is_nan(x) { 0.0 } else { ui.clamp01(x) } }
 
 /// A tab's picture, and its words for a screen reader.
-priv fn tab_node<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, tabs: [Tab], i: u64, l: TabLayout) {
+priv fn tab_node<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, tabs: [Tab], i: u64, open: bool) {
     v.stack_ix(tabs[i].id, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if !tabs[i].picture.is_none() {
             v.stack("art", ui.Box { w: .Hug, pad: ui.Insets { left: NEAR, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", TAB_ART, tabs[i].picture) }
             v.decorative()
         }
-        let cross: f32 = if l.crossed(i) { CROSS } else { 0.0 }
-        tell(mut v, "text", tab_words(tabs[i], i, l.count, l.open == .Some(i)), w - cross, TAB_H, if l.open == .Some(i) { ui.SELECTED } else { 0 })
-        if cross > 0.0 {
-            v.stack("end", ui.Box { w: .Hug, pad: ui.Insets { left: w - cross, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tell(mut v, "cross", "Close ${tabs[i].title}", cross, TAB_H, 0) }
-        }
+        let room = std.num.max<f32>(w - CROSS, 0.0)
+        tell(mut v, "text", tab_words(tabs[i], i, tabs.len(), open), room, TAB_H, if open { ui.SELECTED } else { 0 })
+        v.stack("end", ui.Box { w: .Hug, pad: ui.Insets { left: room, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tell(mut v, "cross", "Close ${tabs[i].title}", w - room, TAB_H, 0) }
     }
 }
 
 priv fn count_button<Msg>(mut v: ui.View<Msg>, x: f32, count: u64, lit: bool) {
-    let w = COUNT_W - TAB_GAP
+    let w = COUNT_W - COUNT_GAP
     v.stack("count", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         surface(mut v, "art", w, TAB_H) { mut v =>
             px(mut v, 0.0, 0.0, w, TAB_H, if lit { .Paper } else { .Panel })
@@ -502,13 +493,12 @@ priv fn count_button<Msg>(mut v: ui.View<Msg>, x: f32, count: u64, lit: bool) {
     }
 }
 
-/// What a tab is: "Slow Tide, 4 min, 2 of 7, open, saved, 40 percent".
+/// What a tab is: "Slow Tide, 4 min, 2 of 7, open, 40 percent".
 priv fn tab_words(t: Tab, i: u64, count: u64, open: bool) -> str {
     let words = t.title.clone()
     and_say(mut words, t.note)
     and_say(mut words, "${i + 1} of $count")
     if open { and_say(mut words, "open") }
-    and_say(mut words, t.mark)
     and_say(mut words, going_words(t.going))
     words
 }
@@ -703,7 +693,6 @@ priv fn tab_rows<Msg>(mut v: ui.View<Msg>, s: TabBar, tabs: [Tab], open: Option<
         surface(mut v, "over", w, height) { mut v =>
             for r in now.strips {
                 let y = r.y - now.top
-                if tabs[r.first].mark.len() > 0 { for k in 0..6u64 { px(mut v, 0.0, y + k.to_f32(), 6.0 - k.to_f32(), 1.0, .Green) } }
                 if at == .Some(r.first) { key_line(mut v, 0.0, y, LOW) }
             }
             scroll_bar(mut v, w - 7.0, now, rows.drag is .Bar(_))
