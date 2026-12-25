@@ -1,0 +1,416 @@
+/// What has to stand out: the kinds of a `notice`, toasts, and the slab for the worst case.
+///
+/// ```blood
+/// // draw, last in a group that starts at the window's corner
+/// totem.toasts(mut v, "news", s.toasts, 14.0, 14.0) { e => .Toasts(e) }
+/// // on
+/// .Failed(tape) => {
+///     s.toasts.show(totem.Toast { kind: .Bad, head: "NOT SAVED", title: s.name(tape), buttons: ["TRY AGAIN"], about: tape })
+///     s.toasts.follow(NEWS, mut cmds) { e => .Toasts(e) }
+/// }
+/// .Toasts(e) => {
+///     s.answer(s.toasts.apply(e))
+///     s.toasts.follow(NEWS, mut cmds) { e => .Toasts(e) }
+/// }
+/// ```
+namespace totem
+
+/// How loud something is.
+@derive(Copy, Eq, Show)
+pub enum Alert {
+    Plain
+    /// Worth a look.
+    Note
+    /// Needs an answer.
+    Ask
+    Done
+    Warn
+    /// Something failed.
+    Bad
+}
+
+/// The area an alert stands on. Hand it to `Action.over` for buttons on it.
+@budget(max_heap_allocs: 0)
+pub fn Alert.tone(a: Alert) -> Tone {
+    match a { .Plain => .Panel, .Note => .Lift, .Ask => .Blue, .Done => .Green, .Warn => .Amber, .Bad => .Red }
+}
+
+@derive(Eq, Show)
+pub struct Toast {
+    pub kind: Alert = .Note
+    /// Stands in the coloured bar.
+    pub head: str
+    pub title: str = ""
+    pub text: str = ""
+    /// Cut to 76 by 48 points times the display's scale.
+    pub picture: ui.ImageId = ui.ImageId.none()
+    /// Names of its buttons. `ToastChange.Press` says which one was pressed.
+    pub buttons: Vec<str> = []
+    /// What it is about, as a number of your own. A new toast about the same thing takes the place of the
+    /// old one. 0 is about nothing in particular.
+    pub about: u64 = 0
+}
+
+/// How many toasts show at once.
+priv const MOST: u64 = 3
+const TOAST_W: f32 = 360.0
+/// Edge, head, and the cross at its right end.
+const RIM: f32 = 2.0
+const TOAST_HEAD: f32 = 19.0
+priv const TOAST_PAD: f32 = 10.0
+const TOAST_GAP: f32 = 8.0
+const TOAST_ART: ui.Size = ui.Size { w: 76.0, h: 48.0 }
+/// How long a `Done` one stays, and how much longer after the pointer and the keyboard have left.
+const STAY_MS: i64 = 6000
+const LINGER_MS: i64 = 2000
+
+/// The toasts of a window. Keep one in your state.
+pub struct Toasts {
+    all: Vec<Shown> = []
+    last: u64 = 0
+    /// Whether the pointer is on one of them, and which one the keyboard is on.
+    pointer: bool = false
+    keys: Option<u64> = .None
+    /// The pointer pressed one. `ui` gives it the keyboard then, which doesn't mean anyone is reading it.
+    tapped: bool = false
+    /// The one that had the keyboard is gone.
+    moved: bool = false
+}
+
+struct Shown { id: u64, toast: Toast, time: Due, told: bool = false }
+
+/// The time of a toast that goes away by itself.
+@derive(Copy, Eq)
+enum Due {
+    Never
+    /// Ask for a timer of this many milliseconds.
+    In(i64)
+    /// One is on its way.
+    Asked
+    /// It is up, but the pointer or the keyboard is on the stack.
+    Late
+}
+
+/// What the stack reports. Hand it to `Toasts.apply`.
+@derive(Copy, Eq, Show)
+pub struct ToastsEdit { id: u64, does: ToastTouch }
+
+@derive(Copy, Eq, Show)
+enum ToastTouch { Over(bool), Tap, Focus(bool), Close, Press(u64), Time }
+
+/// What is left for the app to do.
+@derive(Copy, Eq, Show)
+pub enum ToastChange {
+    None
+    /// It went away: closed, or its time was up.
+    Closed { id: u64, about: u64 }
+    /// Its button was pressed, which closes it too.
+    Press { id: u64, about: u64, button: u64 }
+}
+
+/// Shows a toast, and returns its number, which is never used twice. Call `follow` after it.
+///
+/// Three show at once. With more, the oldest `Done` one leaves right away. Those that need someone stay: the
+/// newest three show, and the others come back when there is room.
+pub fn Toasts.show(mut t: Toasts, move toast: Toast) -> u64 {
+    t.last += 1
+    let id = t.last
+    let about = toast.about
+    let done = toast.kind == .Done
+    let new = Shown { id, toast: move toast, time: if done { .In(STAY_MS) } else { .Never } }
+    let old = t.place_of(about)
+    if old is .Some(i) {
+        if t.keys == .Some(t.all[i].id) { t.keys = .None; t.moved = true }
+        // One that is out of view would hide the news with it.
+        if i >= t.first() { t.all[i] = move new; return id }
+        let _ = t.all.try_remove(i)
+    }
+    t.all.push(move new)
+    while t.all.len() > MOST {
+        let oldest: Option<u64> = .None
+        for i in 0..t.all.len() - 1 { if oldest is .None && t.all[i].toast.kind == .Done { oldest = .Some(i) } }
+        let .Some(i) = oldest else { break }
+        t.take(i)
+    }
+    id
+}
+
+/// Takes a toast away, for something that is over. Nothing happens if it is gone already.
+pub fn Toasts.drop(mut t: Toasts, id: u64) { if t.find(id) is .Some(i) { t.take(i) } }
+
+/// How many there are, with those out of view.
+@budget(max_heap_allocs: 0)
+pub fn Toasts.count(t: Toasts) -> u64 { t.all.len() }
+
+/// Keeps the stack's own state current, and returns what is left for the app to do.
+pub fn Toasts.apply(mut t: Toasts, e: ToastsEdit) -> ToastChange {
+    let .Some(i) = t.find(e.id) else { return .None }
+    let about = t.all[i].toast.about
+    match e.does {
+        .Over(on) => { t.pointer = on; if !on { t.tapped = false }; t.let_go(); .None }
+        .Tap => { t.pointer = true; t.tapped = true; t.keys = .None; .None }
+        .Focus(on) => {
+            if on && t.tapped { return .None }
+            if on { t.keys = .Some(e.id) } else { t.tapped = false; if t.keys == .Some(e.id) { t.keys = .None } }
+            t.let_go()
+            .None
+        }
+        .Close => { t.take(i); .Closed { id: e.id, about } }
+        .Press(button) => { t.take(i); .Press { id: e.id, about, button } }
+        .Time => {
+            if t.is_held() { t.all[i].time = .Late; return .None }
+            t.take(i)
+            .Closed { id: e.id, about }
+        }
+    }
+}
+
+/// Starts the timers, and sends the keyboard on when the toast it was on is gone. `at` is where `toasts` is,
+/// such as `ui.key("root").child("news")`. Call it after every `show`, `drop` and `apply`.
+///
+/// When the last toast closes from the keyboard, say yourself where the keyboard goes: `count` is 0 then.
+@inline
+pub fn Toasts.follow<Msg>(mut t: Toasts, at: ui.Id, mut cmds: ui.Cmds<Msg>, on: |ToastsEdit| -> Msg) {
+    for i in 0..t.all.len() {
+        if t.all[i].time is .In(ms) {
+            cmds.after(std.time.millis(ms), on(ToastsEdit { id: t.all[i].id, does: .Time }))
+            t.all[i].time = .Asked
+        }
+    }
+    if t.moved && t.all.len() > 0 { cmds.focus(at.index(t.all[t.all.len() - 1].id)) }
+    t.moved = false
+}
+
+/// The words of each toast that is new since the last call, for `ui.Window.a11y_announce`. The second part
+/// says whether they can wait their turn, which everything but `Bad` can.
+pub fn Toasts.news(mut t: Toasts) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for i in 0..t.all.len() {
+        if t.all[i].told { continue }
+        t.all[i].told = true
+        out.push((toast_words(t.all[i].toast), t.all[i].toast.kind != .Bad))
+    }
+    out
+}
+
+fn toast_words(t: Toast) -> str {
+    let words = t.head.clone()
+    and_say(mut words, t.title)
+    and_say(mut words, t.text)
+    words
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Toasts.find(t: Toasts, id: u64) -> Option<u64> {
+    for i in 0..t.all.len() { if t.all[i].id == id { return .Some(i) } }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Toasts.place_of(t: Toasts, about: u64) -> Option<u64> {
+    if about == 0 { return .None }
+    for i in 0..t.all.len() { if t.all[i].toast.about == about { return .Some(i) } }
+    .None
+}
+
+/// The first one in view.
+@budget(max_heap_allocs: 0)
+fn Toasts.first(t: Toasts) -> u64 { if t.all.len() > MOST { t.all.len() - MOST } else { 0 } }
+
+@budget(max_heap_allocs: 0)
+fn Toasts.is_held(t: Toasts) -> bool { t.pointer || t.keys.is_some() }
+
+priv fn Toasts.take(mut t: Toasts, i: u64) {
+    if t.keys == .Some(t.all[i].id) { t.keys = .None; t.moved = true }
+    let _ = t.all.try_remove(i)
+    // `ui` reports the pointer again when it next moves.
+    t.pointer = false
+    t.let_go()
+}
+
+/// Gives those whose time was up a little longer, once nothing is on the stack.
+priv fn Toasts.let_go(mut t: Toasts) {
+    if t.is_held() { return }
+    for i in 0..t.all.len() { if t.all[i].time == .Late { t.all[i].time = .In(LINGER_MS) } }
+}
+
+/// The stack of toasts, with its left edge at `x` and its bottom `foot` points above the window's. The newest
+/// is at the bottom. Draw it even while there are none: a toast only slides in where the stack was before.
+///
+/// Draw it last, like a `dialog`. It takes the pointer only where a toast is. The keyboard never goes there by
+/// itself. Tab reaches each toast, where Enter, Delete and Escape close it, and then its buttons.
+pub fn toasts<Msg>(mut v: ui.View<Msg>, key: str, t: Toasts, x: f32, foot: f32, on: |ToastsEdit| -> Msg) {
+    let (vw, vh) = (v.width(), v.height())
+    let left = std.num.max<f32>(std.num.min<f32>(std.f32.round(x), std.f32.floor(vw - TOAST_W)), 0.0)
+    let loose = v.style(ui.Style { overlay: true, blocks_input: false })
+    let whole = v.open_col(key, ui.Box {
+        w: .Fixed(vw), h: .Fixed(vh), justify: .End, gap: TOAST_GAP, style: loose
+        pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: std.f32.round(foot) }
+    })
+    let first = t.first()
+    if first > 0 { more_toasts(mut v, first) }
+    for i in first..t.all.len() { toast_box(mut v, t.all[i].id, t.all[i].toast, on) }
+    v.end(move whole)
+}
+
+priv fn more_toasts<Msg>(mut v: ui.View<Msg>, count: u64) {
+    let words = "+$count MORE"
+    let w = width_of(words) + 12.0
+    surface(mut v, "more", w, 17.0) { mut v =>
+        px(mut v, 0.0, 0.0, w, 17.0, .Lift)
+        say_in(mut v, 6.0, 2.0, width_of(words), words, .On(.Lift))
+        speak(mut v, words)
+    }
+}
+
+/// One toast. The whole of it is the control that closes it, but only its cross takes the click. So it is
+/// one Tab stop, and it knows when the pointer is anywhere on it.
+priv fn toast_box<Msg>(mut v: ui.View<Msg>, id: u64, t: Toast, on: |ToastsEdit| -> Msg) {
+    let tone = t.kind.tone()
+    let me = v.scope_id().index(id)
+    let (ground, edge) = (fill_of(v, .Panel), fill_of(v, tone))
+    let style = v.style(ui.Style {
+        bg: .Some(ground), border_w: RIM, border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), pad: ui.Insets.all(RIM)
+        fade_enter: true, enter_dy: 24.0
+    })
+    let group = v.open_col_ix(id, ui.Box { w: .Fixed(TOAST_W), style })
+    let w = TOAST_W - 2.0 * RIM
+    toast_head(mut v, t, tone, w, me)
+    let line = v.open_row("body", ui.Box { pad: ui.Insets.all(TOAST_PAD), gap: TOAST_PAD })
+    let room = w - 2.0 * TOAST_PAD - (if t.picture.is_none() { 0.0 } else { TOAST_ART.w + TOAST_PAD })
+    if !t.picture.is_none() { v.image("picture", TOAST_ART, t.picture); v.decorative() }
+    let side = v.open_col("side", ui.Box { w: .Fixed(room), gap: 6.0 })
+    if t.title.len() > 0 {
+        surface(mut v, "title", room, LINE) { mut v => say_in(mut v, 0.0, 0.0, room, t.title, .On(.Panel)); speak(mut v, t.title) }
+    }
+    paragraph(mut v, "text", t.text, room, .Muted)
+    toast_buttons(mut v, id, t.buttons, room, on)
+    v.end(move side)
+    v.end(move line)
+    v.end(move group)
+    v.on_click(on(ToastsEdit { id, does: .Close }))
+    v.on_input { move ev => toast_input(ev, id, w, on) }
+    let words = toast_words(t)
+    and_say(mut words, "close")
+    v.describe(0, words)
+}
+
+priv fn toast_head<Msg>(mut v: ui.View<Msg>, t: Toast, tone: Tone, w: f32, me: ui.Id) {
+    let clear = ui.Color.clear()
+    let edge = on_of(v, tone)
+    // The outline of the keyboard goes round the cross, which is what it presses.
+    let ring = v.style(ui.Style { focus_for: me, border_w: 1.0, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(edge) })
+    v.stack("head", ui.Box { w: .Fixed(w), h: .Fixed(TOAST_HEAD) }) { mut v =>
+        surface(mut v, "art", w, TOAST_HEAD) { mut v =>
+            px(mut v, 0.0, 0.0, w, TOAST_HEAD, tone)
+            say_in(mut v, 8.0, 3.0, w - 16.0 - TOAST_HEAD, t.head, .On(tone))
+            say_in(mut v, w - 13.0, 3.0, CELL, "×", .On(tone))
+            speak(mut v, t.head)
+        }
+        v.stack("cross", ui.Box { w: .Hug, pad: ui.Insets { left: w - TOAST_HEAD + 1.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("ring", ui.Box { w: .Fixed(TOAST_HEAD - 2.0), h: .Fixed(TOAST_HEAD - 2.0), style: ring })
+        }
+        v.decorative()
+    }
+}
+
+/// Its buttons, in as many rows as they need.
+priv fn toast_buttons<Msg>(mut v: ui.View<Msg>, id: u64, names: [str], room: f32, on: |ToastsEdit| -> Msg) {
+    let i: u64 = 0
+    while i < names.len() {
+        let used = action_width(names[i])
+        let end = i + 1
+        while end < names.len() && used + 8.0 + action_width(names[end]) <= room { used += 8.0 + action_width(names[end]); end += 1 }
+        let row = v.open_row_ix(i, ui.Box { w: .Hug, gap: 8.0 })
+        for b in i..end {
+            action_with(mut v, "b$b", names[b], Action {}, on(ToastsEdit { id, does: .Press(b) })) { mut v =>
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Focus => .Send(on(ToastsEdit { id, does: .Focus(true) }))
+                        .Blur => .Send(on(ToastsEdit { id, does: .Focus(false) }))
+                        _ => if plain_key(ev) is .Some(.Escape) { .Send(on(ToastsEdit { id, does: .Close })) } else { .Pass }
+                    }
+                }
+            }
+        }
+        v.end(move row)
+        i = end
+    }
+}
+
+priv fn toast_input<Msg>(ev: ui.InputEvent, id: u64, w: f32, on: |ToastsEdit| -> Msg) -> ui.Reply<Msg> {
+    let does: ToastTouch = match ev.kind {
+        .Move => .Over(true)
+        .Leave | .Cancel => .Over(false)
+        .Up { .. } => .Over(ev.x >= 0.0 && ev.y >= 0.0 && ev.x < ev.rect.w && ev.y < ev.rect.h)
+        .Focus => .Focus(true)
+        .Blur => .Focus(false)
+        // `ui` turns a press it is left with into the click that closes.
+        .Down { button: .Left, .. } => { if ev.x >= w + RIM - TOAST_HEAD && ev.y < RIM + TOAST_HEAD { return .Pass }; .Tap }
+        _ => match plain_key(ev) {
+            .Some(.Escape) | .Some(.Delete) | .Some(.Backspace) => .Close
+            _ => return .Pass
+        }
+    }
+    .Send(on(ToastsEdit { id, does }))
+}
+
+// Slab
+
+/// Height of the striped band, and width of a stripe in it.
+const BAND: f32 = 9.0
+/// Stripes in one canvas. `ui` draws 256 strokes at most in each.
+priv const STRIPES: u64 = 200
+
+/// For the one thing that stops everything else. It takes its own room at the top of a window instead of
+/// covering anything, and stays until you stop drawing it. Make the `answers` with `Action { over: .Red }`.
+@inline
+pub fn slab<Msg>(mut v: ui.View<Msg>, key: str, name: str, text: str, width: f32, answers: |mut ui.View<Msg>| -> ()) {
+    let wide = std.num.max<f32>(std.f32.floor(width), 0.0)
+    let group = slab_top(mut v, key, name, text, wide)
+    let row = v.open_row("answers", ui.Box { gap: 10.0 })
+    answers(mut v)
+    v.end(move row)
+    v.end(move group.1)
+    v.end(move group.0)
+}
+
+fn slab_top<Msg>(mut v: ui.View<Msg>, key: str, name: str, text: str, wide: f32) -> (ui.Group, ui.Group) {
+    let red = fill_of(v, .Red)
+    let style = v.style(ui.Style { bg: .Some(red) })
+    let group = v.open_col(key, ui.Box { w: .Fixed(wide), style })
+    stripes(mut v, wide)
+    let inside = v.open_col("in", ui.Box { pad: ui.Insets.xy(14.0, 11.0), gap: 8.0 })
+    let room = std.num.max<f32>(wide - 28.0, 0.0)
+    big_words(mut v, "name", fit(name, (room / (2.0 * CELL)).to_u64()), name, 2.0, .On(.Red))
+    paragraph_in(mut v, "text", text, std.num.min<f32>(room, 760.0), .On(.Red))
+    (move group, move inside)
+}
+
+/// The band along the top. No letter ever stands on it.
+priv fn stripes<Msg>(mut v: ui.View<Msg>, wide: f32) {
+    let ink = on_of(v, .Red)
+    clipped(mut v, "band", wide, BAND) { mut v =>
+        let piece = STRIPES.to_f32() * 2.0 * BAND
+        v.row("all", ui.Box { w: .Hug }) { mut v =>
+            for i in 0..std.f32.ceil(wide / piece).to_u64() {
+                let w = std.num.min<f32>(piece, wide - i.to_f32() * piece)
+                clipped(mut v, "part$i", w, BAND) { mut v =>
+                    screen(mut v, "stripes", w, BAND) { mut c => slant(mut c, w, ink) }
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Stripes that lean to the right, as wide as they are high. One stroke each.
+priv fn slant(mut c: ui.canvas.Ctx, w: f32, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: BAND / 1.4142135, ink }
+    // From one stripe before the left edge, so that pieces meet without a seam.
+    for i in 0..(std.f32.ceil(w / (2.0 * BAND)).to_u64() + 1) {
+        let x = (i.to_f32() * 2.0 - 1.0) * BAND + BAND / 2.0
+        // Past both edges, where their square ends would show.
+        c.line(ui.canvas.Pt.new(x - BAND, 2.0 * BAND), ui.canvas.Pt.new(x + 2.0 * BAND, 0.0 - BAND), pen)
+    }
+}

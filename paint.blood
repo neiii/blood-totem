@@ -277,11 +277,14 @@ priv fn press_area<Msg>(mut v: ui.View<Msg>, label: str, ring: Tone, wash: bool,
 }
 
 /// The `press_area` of an `action`, with an outline that can be seen on the area it stands on.
-priv fn press_over<Msg>(mut v: ui.View<Msg>, label: str, over: Tone, move msg: Msg) {
-    if over == .Ink { press_area(mut v, label, .Blue, false, move msg) { mut _v => () }; return }
+@inline
+priv fn press_over<Msg>(mut v: ui.View<Msg>, label: str, over: Tone, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
     let style = v.style(ui.Style { pressed_opacity: .Some(0.001), inherit_hover: true })
-    let edge = on_of(v, over)
-    v.stack("press", ui.Box { w: .Fill, h: .Fill, style }) { mut v => hit_in(mut v, label, ui.Color.clear(), edge, move msg) }
+    let edge = if over == .Ink { text_of(v, .Blue) } else { on_of(v, over) }
+    v.stack("press", ui.Box { w: .Fill, h: .Fill, style }) { mut v =>
+        hit_in(mut v, label, ui.Color.clear(), edge, move msg)
+        body(mut v)
+    }
 }
 
 /// The key in an event, unless it belongs to a shortcut.

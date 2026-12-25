@@ -1,0 +1,386 @@
+/// Toasts, notices and the slab, driven by pointer, keyboard and clock without a window.
+namespace totem.alerts_tests
+
+@derive(Eq)
+enum Msg { Toasts(totem.ToastsEdit), Behind, Again }
+
+struct State {
+    toasts: totem.Toasts = totem.Toasts {}
+    did: Vec<str> = []
+    wired: bool = true
+}
+
+const W: f32 = 600.0
+const H: f32 = 500.0
+
+fn at() -> ui.Id { ui.key("root").child("news") }
+fn toast(id: u64) -> ui.Id { at().index(id) }
+fn button(id: u64, row: u64, b: u64) -> ui.Id { totem.focus_of(toast(id).child("body").child("side").index(row).child("b$b")) }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.button_box("behind", "Behind", .Fill, .Fill, ui.StyleId.none(), .Behind)
+        totem.toasts(mut v, "news", s.toasts, 14.0, 14.0) { e => .Toasts(e) }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Toasts(e) => {
+            match s.toasts.apply(e) {
+                .None => {}
+                .Closed { id, about } => s.did.push("closed $id $about")
+                .Press { id, about, button } => s.did.push("press $id $about $button")
+            }
+        }
+        .Behind => s.did.push("behind")
+        .Again => {}
+    }
+    if s.wired { s.toasts.follow(at(), mut cmds) { e => .Toasts(e) } }
+    move cmds
+}
+
+fn step(mut w: ui.Scene<Msg>, s: State) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn open(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024, W, H)
+    w.prefer(.Instant)
+    step(mut w, s)
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    step(mut w, s)
+}
+
+fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) { send(mut w, mut s, .Key { key, mods: ui.Mods {} }) }
+
+/// Shows a toast and gives the app its turn, so that the timers start.
+fn show(mut w: ui.Scene<Msg>, mut s: State, move t: totem.Toast) -> u64 {
+    let id = s.toasts.show(move t)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("behind") }, draw, on)
+    let _ = s.did.pop() ?? ""
+    step(mut w, s)
+    id
+}
+
+/// Lets the clock run to `ms`, in steps.
+fn until(mut w: ui.Scene<Msg>, mut s: State, from: u64, ms: u64) {
+    let t = from
+    while t < ms { t = std.num.min<u64>(t + 100, ms); send(mut w, mut s, .Tick { now_ns: t * 1_000_000 }) }
+}
+
+fn rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(node) = w.slab.v.decl.find(id) else { return ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+    w.slab.shown.presented[node.to_u64()]
+}
+
+fn is_there(w: ui.Scene<Msg>, id: u64) -> bool { w.slab.v.decl.find(toast(id)) is .Some(_) }
+
+fn done(head: str) -> totem.Toast { totem.Toast { kind: .Done, head: head.clone() } }
+fn bad(head: str) -> totem.Toast { totem.Toast { kind: .Bad, head: head.clone() } }
+
+fn heads(t: totem.Toasts) -> str {
+    let out: str = ""
+    for x in t.all { out.push(x.toast.head) }
+    out
+}
+
+// Which ones stay
+
+test "a done toast makes room, but never the one just shown" {
+    let t = totem.Toasts {}
+    for x in [done("a"), bad("b"), done("c"), bad("d")] { let _ = t.show(totem.Toast { kind: x.kind, head: x.head.clone() }) }
+    assert heads(t) == "bcd"
+    let _ = t.show(bad("e"))
+    assert heads(t) == "bde"
+    // Nothing is done, so all of them stay, with the last three in view.
+    let _ = t.show(bad("f"))
+    let _ = t.show(done("g"))
+    assert heads(t) == "bdefg" && t.first() == 2 && t.count() == 5
+}
+
+test "four toasts at once, in every mix of kinds, lose at most the oldest done one" {
+    for mix in 0..16u64 {
+        let t = totem.Toasts {}
+        let names: [str; 4] = ["a", "b", "c", "d"]
+        let wanted: str = ""
+        let gone = false
+        for i in 0..4u64 {
+            let is_done = (mix >> i) & 1 == 1
+            let _ = t.show(if is_done { done(names[i]) } else { bad(names[i]) })
+            if is_done && !gone && i < 3 { gone = true } else { wanted.push(names[i]) }
+        }
+        assert heads(t) == wanted
+    }
+}
+
+test "news about the same thing takes the place of the old, under a new number" {
+    let t = totem.Toasts {}
+    let first = t.show(totem.Toast { head: "a", about: 7 })
+    let _ = t.show(totem.Toast { head: "b" })
+    let next = t.show(totem.Toast { head: "c", about: 7 })
+    assert heads(t) == "cb" && next != first
+    // 0 is about nothing.
+    let _ = t.show(totem.Toast { head: "d" })
+    assert heads(t) == "cbd"
+    // One that is out of view comes to the front with its news.
+    let _ = t.show(bad("e"))
+    let _ = t.show(totem.Toast { head: "f", about: 7 })
+    assert heads(t) == "bdef"
+}
+
+test "news is read out once, and only what failed interrupts" {
+    let t = totem.Toasts {}
+    let _ = t.show(totem.Toast { kind: .Done, head: "SAVED", title: "Slow Tide", text: "On side A." })
+    let _ = t.show(bad("NOT SAVED"))
+    assert t.news() == [("SAVED, Slow Tide, On side A.", true), ("NOT SAVED", false)]
+    assert t.news().len() == 0
+}
+
+// Time
+
+test "a done toast goes after six seconds, and the others stay" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let b = show(mut w, mut s, bad("b"))
+    until(mut w, mut s, 0, 5900)
+    assert is_there(w, a) && is_there(w, b)
+    until(mut w, mut s, 5900, 6100)
+    assert !is_there(w, a) && is_there(w, b) && s.did == ["closed $a 0"]
+    until(mut w, mut s, 6100, 30_000)
+    assert is_there(w, b)
+}
+
+test "the timer of an old toast doesn't take the newer one with it" {
+    let s = State {}
+    let w = open(s)
+    let _ = show(mut w, mut s, totem.Toast { kind: .Done, head: "a", about: 7 })
+    until(mut w, mut s, 0, 4000)
+    let b = show(mut w, mut s, totem.Toast { kind: .Done, head: "b", about: 7 })
+    until(mut w, mut s, 4000, 9900)
+    assert is_there(w, b)
+    until(mut w, mut s, 9900, 10_100)
+    assert !is_there(w, b)
+}
+
+test "under the pointer a toast waits, and goes two seconds after it left" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let r = rect(w, toast(a))
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 30.0 })
+    until(mut w, mut s, 0, 9000)
+    assert is_there(w, a)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 9000, 10_900)
+    assert is_there(w, a)
+    until(mut w, mut s, 10_900, 11_100)
+    assert !is_there(w, a)
+}
+
+test "a pointer that left in time changes nothing" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let r = rect(w, toast(a))
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 30.0 })
+    until(mut w, mut s, 0, 3000)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 3000, 6100)
+    assert !is_there(w, a)
+}
+
+test "under the keyboard a toast waits too, but a click doesn't hold it" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    send(mut w, mut s, .Focus { id: toast(a) })
+    until(mut w, mut s, 0, 9000)
+    assert is_there(w, a)
+    send(mut w, mut s, .Focus { id: ui.key("root").child("behind") })
+    until(mut w, mut s, 9000, 11_100)
+    assert !is_there(w, a)
+    let b = show(mut w, mut s, done("b"))
+    let r = rect(w, toast(b))
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 30.0 })
+    send(mut w, mut s, .Down { x: r.x + 40.0, y: r.y + 30.0 })
+    send(mut w, mut s, .Up { x: r.x + 40.0, y: r.y + 30.0 })
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 11_100, 17_300)
+    assert !is_there(w, b)
+}
+
+// Pointer and keyboard
+
+test "the cross closes a toast, the rest of it does nothing, and beside it the window works" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Bad, head: "a", title: "Tide", about: 3 })
+    let r = rect(w, toast(a))
+    assert r.x == 14.0 && r.w == 360.0 && r.y + r.h == H - 14.0
+    for (x, y) in [(r.x + 40.0, r.y + 30.0), (r.x + 40.0, r.y + 9.0), (r.x + 500.0, r.y + 9.0), (r.x + 40.0, r.y - 20.0)] {
+        send(mut w, mut s, .Down { x, y })
+        send(mut w, mut s, .Up { x, y })
+    }
+    assert s.did == ["behind", "behind"]
+    let (x, y) = (r.x + r.w - 10.0, r.y + 10.0)
+    send(mut w, mut s, .Down { x, y })
+    assert is_there(w, a)
+    send(mut w, mut s, .Up { x, y })
+    assert s.did[2..] == ["closed $a 3"] && !is_there(w, a)
+}
+
+test "a toast's button says which one it was, and closes it" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Ask, head: "a", buttons: ["YES", "NO"], about: 9 })
+    let r = rect(w, button(a, 0, 1))
+    send(mut w, mut s, .Down { x: r.x + 9.0, y: r.y + 9.0 })
+    send(mut w, mut s, .Up { x: r.x + 9.0, y: r.y + 9.0 })
+    assert s.did == ["press $a 9 1"] && s.toasts.count() == 0
+}
+
+test "buttons that don't fit side by side get rows of their own, inside the toast" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { head: "a", buttons: ["KEEP THE FIRST", "KEEP THE SECOND", "KEEP BOTH"] })
+    let t = rect(w, toast(a))
+    for (row, b) in [(0u64, 0u64), (0, 1), (2, 2)] {
+        let r = rect(w, button(a, row, b))
+        assert r.w > 0.0 && r.x >= t.x && r.x + r.w <= t.x + t.w && r.y + r.h <= t.y + t.h
+    }
+}
+
+test "a toast never takes the keyboard, and Tab reaches it and then its buttons" {
+    let s = State {}
+    let w = open(s)
+    let behind = ui.key("root").child("behind")
+    send(mut w, mut s, .Focus { id: behind })
+    let a = show(mut w, mut s, totem.Toast { head: "a", buttons: ["YES", "NO"] })
+    assert w.focused() == behind
+    for id in [toast(a), button(a, 0, 0), button(a, 0, 1), behind] { press(mut w, mut s, .Tab); assert w.focused() == id }
+}
+
+test "Escape closes the toast the keyboard is on, and goes to the newest one left" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, bad("a"))
+    let b = show(mut w, mut s, totem.Toast { head: "b", buttons: ["YES"] })
+    let c = show(mut w, mut s, bad("c"))
+    send(mut w, mut s, .Focus { id: button(b, 0, 0) })
+    press(mut w, mut s, .Escape)
+    assert s.did == ["closed $b 0"] && w.focused() == toast(c)
+    press(mut w, mut s, .Enter)
+    assert s.did[1..] == ["closed $c 0"] && w.focused() == toast(a)
+    press(mut w, mut s, .Escape)
+    // None is left, so the app says where the keyboard goes.
+    assert s.did[2..] == ["closed $a 0"] && s.toasts.count() == 0 && w.focused().is_none()
+}
+
+test "a toast whose news is replaced hands the keyboard on" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { head: "a", about: 7 })
+    send(mut w, mut s, .Focus { id: toast(a) })
+    let b = show(mut w, mut s, totem.Toast { head: "b", about: 7 })
+    assert w.focused() == toast(b)
+}
+
+test "hidden toasts are counted, and come back as others close" {
+    let s = State {}
+    let w = open(s)
+    let ids: Vec<u64> = []
+    for x in ["a", "b", "c", "d", "e"] { ids.push(show(mut w, mut s, bad(x))) }
+    assert !is_there(w, ids[1]) && is_there(w, ids[2])
+    assert w.a11y.speak(at().child("more").child("text")) == "+2 MORE, text"
+    send(mut w, mut s, .Activate { id: toast(ids[4]) })
+    assert is_there(w, ids[1]) && w.a11y.speak(at().child("more").child("text")) == "+1 MORE, text"
+}
+
+test "a toast says what it is about and what pressing it does" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Bad, head: "NOT SAVED", title: "Slow Tide" })
+    assert w.a11y.speak(toast(a)) == "button, NOT SAVED, Slow Tide, close"
+}
+
+test "a new toast slides in unless motion is reduced, and nothing moves with motion off" {
+    for (pref, slides, fades) in [(ui.MotionPref.Full, true, true), (.Reduced, false, true), (.Instant, false, false)] {
+        let s = State {}
+        let w = open(s)
+        w.prefer(pref)
+        let a = show(mut w, mut s, bad("a"))
+        send(mut w, mut s, .Tick { now_ns: 16_000_000 })
+        let .Some(node) = w.slab.v.decl.find(toast(a)) else { assert false; return }
+        let r = rect(w, toast(a))
+        assert (r.y + r.h != H - 14.0) == slides
+        assert (w.slab.shown.alpha[node.to_u64()] < 1.0) == fades
+    }
+}
+
+// Notice and slab
+
+@derive(Copy, Eq)
+enum Quiet { Never }
+
+const TEXT: str = "The recorder stopped on side B, and the tape is still turning."
+
+fn loud(wide: f32, mut v: ui.View<Quiet>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        let kinds: [totem.Alert; 6] = [.Plain, .Note, .Ask, .Done, .Warn, .Bad]
+        for i in 0..6u64 {
+            totem.notice(mut v, "n$i", "Words", wide, kinds[i]) { mut v => totem.action(mut v, "a", "OK", totem.Action { over: kinds[i].tone() }, .Never) }
+        }
+        totem.slab(mut v, "slab", "THE TAPE IS STUCK", TEXT, wide) { mut v => totem.action(mut v, "a", "STOP", totem.Action { over: .Red }, .Never) }
+    }
+}
+
+test "every kind of notice is as high as the plain one" {
+    let w = ui.Scene.open<Quiet>(512, 700.0, 500.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(500.0f32, mut sh, ui.OutlineText {}, loud)
+    for i in 0..6u64 {
+        let .Some(node) = w.slab.v.decl.find(ui.key("root").child("n$i")) else { assert false; return }
+        assert w.slab.shown.presented[node.to_u64()].h == 30.0
+    }
+}
+
+test "the slab's stripes reach both ends and never touch a letter" {
+    for wide in [300.0f32, 760.0, 1200.0, 3600.0, 3601.0, 5000.0] {
+        let w = ui.Scene.open<Quiet>(512, wide, 900.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(wide, mut sh, ui.OutlineText {}, loud)
+        let slab = ui.key("root").child("slab")
+        let .Some(band) = w.slab.v.decl.find(slab.child("band")) else { assert false; return }
+        let b = w.slab.shown.presented[band.to_u64()]
+        assert b.w == wide && b.h == 9.0
+        let reach: f32 = 0.0
+        for c in w.slab.v.decl.canvases {
+            assert c.dropped == 0
+            let r = w.slab.shown.presented[c.node.to_u64()]
+            assert r.y == b.y && r.y + r.h <= b.y + b.h
+            reach += r.w
+        }
+        assert reach == wide
+        let .Some(inside) = w.slab.v.decl.find(slab.child("in")) else { assert false; return }
+        assert w.slab.shown.presented[inside.to_u64()].y >= b.y + b.h
+        // One stripe leaves the left edge, and the last one starts before the right edge.
+        assert w.slab.v.decl.strokes.len() >= (wide / 18.0).to_u64()
+    }
+}
+
+test "the slab reads out its name and its text" {
+    let w = ui.Scene.open<Quiet>(512, 300.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(100.0f32, mut sh, ui.OutlineText {}, loud)
+    let inside = ui.key("root").child("slab").child("in")
+    assert w.a11y.speak(inside.child("name").child("text")) == "THE TAPE IS STUCK, text"
+    assert w.a11y.speak(inside.child("text").child("text")) == "$TEXT, text"
+}

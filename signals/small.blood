@@ -32,14 +32,23 @@ const DEFAULT: str = "totem:default"
 
 /// A button 19 points high, for bars, rows and dialogs. `button` is the big one.
 pub fn action<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: Action, move msg: Msg) {
-    let w = width_of(name) + 32.0
+    action_with(mut v, key, name, opts, move msg) { mut _v => () }
+}
+
+@budget(max_heap_allocs: 0)
+fn action_width(name: str) -> f32 { width_of(name) + 32.0 }
+
+/// `action` with more to say about its button, in `more`.
+@inline
+fn action_with<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: Action, move msg: Msg, more: |mut ui.View<Msg>| -> ()) {
+    let w = action_width(name)
     let off = opts.disabled
     let seat = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(LOW) })
     layer(mut v, if opts.weight == .Default { DEFAULT } else { "idle" }, if off { .Always } else { .Idle }) { mut v => action_face(mut v, name, w, opts, .Idle) }
     if off { let _ = move msg; silent(mut v, name, "", 0) } else {
         layer(mut v, "hover", .Hover) { mut v => action_face(mut v, name, w, opts, .Hover) }
         layer(mut v, "down", .Press) { mut v => action_face(mut v, name, w, opts, .Press) }
-        press_over(mut v, name, opts.over, move msg)
+        press_over(mut v, name, opts.over, move msg) { mut v => more(mut v) }
     }
     v.end(move seat)
 }
@@ -190,11 +199,15 @@ pub enum Size { Big, Huge }
 
 /// A heading. Both sizes land on the pixel grid.
 pub fn title<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: Size) {
-    let n: f32 = match size { .Big => 2.0, .Huge => 3.0 }
+    big_words(mut v, key, text, text, match size { .Big => 2.0, .Huge => 3.0 }, .Text(.Paper))
+}
+
+/// Words `n` times as large as others. A screen reader gets `words`, which may be longer than what is drawn.
+fn big_words<Msg>(mut v: ui.View<Msg>, key: str, text: str, words: str, n: f32, pen: Pen) {
     let w = width_of(text) * n
-    let color = text_of(v, .Paper)
+    let color = pen.shade(v, false)
     surface(mut v, key, w, LINE * n) { mut v =>
         let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0 - LEAN, w + CELL * n, LINE * n), color, font: ui.Font.sized(11.0 * n, FIELD_FACE) })
-        speak(mut v, text)
+        speak(mut v, words)
     }
 }
