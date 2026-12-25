@@ -134,6 +134,8 @@ priv const HOLD_NS: u64 = 1_000_000_000
 @budget(max_heap_allocs: 0)
 pub fn Rows.apply(mut r: Rows, e: RowsEdit) -> Change {
     if e.touch is .Pull(turn) { if turn == r.turn { r.pull() }; return .None }
+    // A column from another layout means nothing in this one.
+    if e.place.across != r.place.across { r.column = .None }
     r.top = e.place.top
     r.place = e.place
     match e.touch {
@@ -536,7 +538,7 @@ priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: boo
     if ev.kind is .KeyUp { .. } { return if rows.typed is .Some(_) { ask(.Typed(.None), now.scroll, false) } else { .Pass } }
     let .Some(at) = rows.line(lines.len()) else { return .Pass }
     if ev.mods.cmd || ev.mods.ctrl { return .Pass }
-    // A column from another layout means nothing here.
+    // The same goes for the first key after a switch.
     let kept: Option<u64> = if rows.place.across == shape.across { rows.column } else { .None }
     let column = kept ?? column_of(lines, shape, at)
     match ev.kind {
