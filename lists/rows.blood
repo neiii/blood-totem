@@ -515,8 +515,10 @@ priv fn rows_pointer(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags:
         }
         .Leave => if rows.over is .Some(_) { ask(.Over(.None), now.scroll, false) } else { .Pass }
         .Cancel => if rows.drag is .None { .Pass } else { ask(.Cancel, now.scroll, false) }
-        .Wheel { dy, .. } => {
-            let top = std.num.clamp<f32>(now.scroll + dy, 0.0, now.most())
+        .Wheel { dx, dy, .. } => {
+            // With Shift down, a Mac turns a mouse wheel sideways.
+            let by = if ev.mods.shift && dy == 0.0 { dx } else { dy }
+            let top = std.num.clamp<f32>(now.scroll + by, 0.0, now.most())
             if top == now.scroll { .Pass } else { ask(.Scroll, top, false) }
         }
         _ => .Pass

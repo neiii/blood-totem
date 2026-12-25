@@ -212,6 +212,22 @@ test "the wheel scrolls and stops at both ends" {
     assert s.rows.top == 0.0
 }
 
+test "the wheel scrolls with Shift held, on the way to the end of a range" {
+    let s = many(500)
+    let w = open(s)
+    click(mut w, mut s, 200.0, y_of(2))
+    // A Mac turns the wheel sideways while Shift is down. Its numbers follow the content, in sixteenths.
+    for (a, top) in [(-380i32 * 16, 380.0f32), (190 * 16, 190.0), (-190 * 16, 380.0)] {
+        let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 2, a, b: 0, t_ns: 0 }, mut w, mut s, draw, on)
+        assert s.rows.top == top
+    }
+    shift_click(mut w, mut s, 200.0, y_of(5))
+    assert s.did == [totem.Change.Open(2), .Tick { first: 2, last: 25 }]
+    // Without Shift, sideways means nothing here.
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 0.0, dx: 60.0 })
+    assert s.rows.top == 380.0
+}
+
 test "a slow trackpad adds up, and the rows still stand on whole points" {
     let s = many(50)
     let w = open(s)
