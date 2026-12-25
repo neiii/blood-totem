@@ -683,13 +683,22 @@ test "arrows keep their column across a head and a short row" {
 }
 
 test "after a switch the arrows start from the column the line is in" {
-    let s = many(50)
-    let w = open(s)
-    focus(mut w, mut s)
-    for _ in 0..4u64 { press(mut w, mut s, .Down) }
-    s.tiles = true
-    press(mut w, mut s, .Down)
-    assert s.rows.at == 7
+    // With nothing before the key, or the focus, the pointer or the wheel.
+    for before in 0..4u64 {
+        let s = many(50)
+        let w = open(s)
+        focus(mut w, mut s)
+        for _ in 0..4u64 { press(mut w, mut s, .Down) }
+        s.tiles = true
+        match before {
+            0 => {}
+            1 => { send(mut w, mut s, .Focus { id: ui.key("root").child("find").child("field") }); focus(mut w, mut s) }
+            2 => send(mut w, mut s, .Move { x: 100.0, y: 60.0 })
+            _ => send(mut w, mut s, .Wheel { x: 100.0, y: 60.0, dy: 10.0 })
+        }
+        press(mut w, mut s, .Down)
+        assert s.rows.at == 7
+    }
 }
 
 test "a dragged tile lands beside the one it is dropped on" {
