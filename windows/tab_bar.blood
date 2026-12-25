@@ -1,0 +1,709 @@
+/// Tabs that close, like a browser's: for things someone opened. `tabs` is for a window's fixed sections.
+///
+/// ```blood
+/// // draw
+/// totem.tab_bar(mut v, "tabs", "Open tapes", s.bar, s.tabs, s.open, 700.0) { e => .Tabs(e) }
+/// // draw, last in a group that starts at the window's corner
+/// totem.tab_list(mut v, "all", s.bar, s.tabs, s.open, 400.0, 40.0, 300.0) { e => .Tabs(e) }
+/// // on
+/// .Tabs(e) => {
+///     s.change(s.bar.apply(e))
+///     s.bar.follow(BAR, ALL, mut cmds) { e => .Tabs(e) }
+/// }
+/// ```
+///
+/// The bar takes the pointer and the keyboard as a whole, as a `table` does: it is one Tab stop, and a drag
+/// lives on when a tab scrolls out of view.
+namespace totem
+
+/// What a tab is busy with, as a line along its foot.
+@derive(Copy, Eq, Show)
+pub enum Going {
+    Idle
+    /// Its turn hasn't come yet.
+    Waiting
+    /// This far, from 0 to 1.
+    Part(f32)
+    /// It needs an answer.
+    Asks
+    Failed
+}
+
+@derive(Eq, Show)
+pub struct Tab {
+    /// A number of your own, which stays with the tab wherever it goes.
+    pub id: u64
+    pub title: str
+    pub note: str = ""
+    /// Cut to 26 by 17 points times the display's scale.
+    pub picture: ui.ImageId = ui.ImageId.none()
+    /// What the green corner means, read aloud, such as "saved". Without a word there is no corner.
+    pub mark: str = ""
+    pub going: Going = .Idle
+}
+
+/// The state behind a bar and its list. Keep one in your state and hand it every `TabEdit`.
+@derive(Copy, Eq, Show)
+pub struct TabBar {
+    /// How far the bar is scrolled, and the open tab it was scrolled for.
+    left: f32 = 0.0
+    seen: Option<u64> = .None
+    /// A tab to bring into view with the next frame.
+    look: Option<u64> = .None
+    /// The tab the keyboard is on, and whether to mark it.
+    at: Option<u64> = .None
+    keys: bool = false
+    /// Where the pointer is on the bar.
+    over: Option<f32> = .None
+    /// After a close with the pointer the other tabs keep this width until the pointer leaves, so that the
+    /// next cross comes to lie under it.
+    kept: Option<f32> = .None
+    drag: TabDrag = .None
+    /// A timer from `follow` is on its way. It counts for the drag with this number only.
+    waiting: bool = false
+    turn: u32 = 0
+    /// Whether the list is open, and where it is scrolled.
+    listed: bool = false
+    list: Rows = Rows {}
+    go: Go = .Stay
+}
+
+/// Where `follow` sends the keyboard.
+@derive(Copy, Eq, Show)
+enum Go { Stay, Bar, List, To(ui.Id) }
+
+@derive(Copy, Eq, Show)
+enum TabDrag {
+    None
+    /// Pressed at `x`, but not moved far enough to mean it.
+    Held { id: u64, x: f32, part: TabPart }
+    /// Under the pointer at `x`. At an end the bar scrolls `toward` it.
+    Moving { id: u64, x: f32, toward: Option<f32> }
+}
+
+/// What of a tab was pressed, and with which button.
+@derive(Copy, Eq, Show)
+enum TabPart { Body, Cross, Middle }
+
+/// What a bar or its list reports. Hand it to `TabBar.apply`.
+@derive(Copy, Eq, Show)
+pub struct TabEdit { touch: TabTouch, left: f32 = 0.0, seen: Option<u64> = .None, keys: bool = false }
+
+@derive(Copy, Eq, Show)
+enum TabTouch {
+    Scroll
+    Over(Option<f32>)
+    Focus(bool)
+    Mark(u64)
+    Press { id: u64, x: f32, part: TabPart }
+    Drag { id: u64, x: f32, toward: Option<f32> }
+    Drop { id: u64, before: Option<u64> }
+    Cancel
+    Pull(u32)
+    Open(u64)
+    /// `next` is the tab that takes its place, and `kept` the width of the others.
+    Close { id: u64, next: Option<u64>, kept: Option<f32> }
+    CloseOthers(u64)
+    CloseAll
+    /// The list opens on this place, or closes.
+    List(Option<u64>)
+    /// What the rows of the list report about themselves.
+    Rows(RowsEdit)
+    Go(ui.Id)
+}
+
+/// What the app has to do about an edit. Every number is a tab's `id`.
+@derive(Copy, Eq, Show)
+pub enum TabChange {
+    None
+    Open(u64)
+    /// Take the tab away. If it was the open one, `tab_after` says which one to open instead: ask before you
+    /// remove it.
+    Close(u64)
+    CloseOthers(u64)
+    CloseAll
+    /// Put the tab in front of `before`, or at the end.
+    Move { id: u64, before: Option<u64> }
+}
+
+const TAB_H: f32 = 23.0
+const TAB_GAP: f32 = 4.0
+/// The open tab, the widest any other gets, and the width below which they all shrink to their picture.
+const OPEN_W: f32 = 270.0
+const WIDEST: f32 = 176.0
+const NARROWEST: f32 = 94.0
+const SMALL: f32 = 36.0
+/// The button with the number of tabs, with the gap before it. It is there from this many tabs on.
+const COUNT_W: f32 = 44.0
+const COUNT_FROM: u64 = 4
+const TAB_ART: ui.Size = ui.Size { w: 26.0, h: 17.0 }
+/// Room before a tab's picture, and for its cross.
+priv const NEAR: f32 = 5.0
+const CROSS: f32 = 18.0
+
+/// Which tab to show once the tab `id` is closed: the one to its right, else the one to its left.
+@budget(max_heap_allocs: 0)
+pub fn tab_after(tabs: [Tab], id: u64) -> Option<u64> {
+    let .Some(i) = tab_place(tabs, id) else { return .None }
+    if i + 1 < tabs.len() { .Some(tabs[i + 1].id) } else if i > 0 { .Some(tabs[i - 1].id) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tab_place(tabs: [Tab], id: u64) -> Option<u64> {
+    for i in 0..tabs.len() { if tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// How wide everything in a bar is.
+@derive(Copy, Eq, Show)
+struct TabLayout {
+    count: u64
+    /// The place of the open tab, which is `wide`. All others are `each`.
+    open: Option<u64>
+    wide: f32
+    each: f32
+    /// Room for the tabs, before the button with their number.
+    room: f32
+    counted: bool
+}
+
+@budget(max_heap_allocs: 0)
+fn tab_layout(count: u64, open: Option<u64>, width: f32, kept: Option<f32>) -> TabLayout {
+    let counted = count >= COUNT_FROM
+    let room = std.num.max<f32>(std.f32.floor(width) - (if counted { COUNT_W } else { 0.0 }), 0.0)
+    let wide = std.num.min<f32>(OPEN_W, room)
+    let others = if open.is_some() { count - 1 } else { count }
+    let each: f32 = WIDEST
+    if others > 0 {
+        let taken = (if open.is_some() { wide } else { 0.0 }) + TAB_GAP * (count - 1).to_f32()
+        let share = std.f32.floor((room - taken) / others.to_f32())
+        each = if share < NARROWEST { SMALL } else { std.num.min<f32>(share, WIDEST) }
+    }
+    TabLayout { count, open, wide, each: kept ?? each, room, counted }
+}
+
+@budget(max_heap_allocs: 0)
+fn TabLayout.width(l: TabLayout, i: u64) -> f32 { if l.open == .Some(i) { l.wide } else { l.each } }
+
+/// Left edge of tab `i`, from the start of the whole bar. One past the last is where the next would be.
+@budget(max_heap_allocs: 0)
+fn TabLayout.x(l: TabLayout, i: u64) -> f32 {
+    let before = i.to_f32() * (l.each + TAB_GAP)
+    if l.open is .Some(o) && o < i { before + l.wide - l.each } else { before }
+}
+
+@budget(max_heap_allocs: 0)
+fn TabLayout.whole(l: TabLayout) -> f32 { if l.count == 0 { 0.0 } else { l.x(l.count) - TAB_GAP } }
+
+/// The furthest the bar scrolls.
+@budget(max_heap_allocs: 0)
+fn TabLayout.most(l: TabLayout) -> f32 { std.num.max<f32>(l.whole() - l.room, 0.0) }
+
+/// The scroll position nearest `left` that has tab `i` in view.
+@budget(max_heap_allocs: 0)
+fn TabLayout.reveal(l: TabLayout, i: u64, left: f32) -> f32 {
+    let (x, w) = (l.x(i), l.width(i))
+    if x < left { x } else if x + w > left + l.room { x + w - l.room } else { left }
+}
+
+/// Whether tab `i` shows a cross. A shrunk one doesn't.
+@budget(max_heap_allocs: 0)
+fn TabLayout.crossed(l: TabLayout, i: u64) -> bool { l.width(i) >= NARROWEST }
+
+/// What is at `x` of a bar scrolled to `left`.
+@derive(Copy, Eq, Show)
+enum TabZone { Nothing, Tab { i: u64, cross: bool }, Count }
+
+@budget(max_heap_allocs: 0)
+fn TabLayout.at(l: TabLayout, x: f32, left: f32) -> TabZone {
+    if x < 0.0 { return .Nothing }
+    if x >= l.room { return if l.counted && x >= l.room + TAB_GAP && x < l.room + COUNT_W { .Count } else { .Nothing } }
+    let at = x + left
+    for i in 0..l.count {
+        let end = l.x(i) + l.width(i)
+        if at >= l.x(i) && at < end { return .Tab { i, cross: l.crossed(i) && at >= end - CROSS } }
+    }
+    .Nothing
+}
+
+/// The place a dragged tab would get at `x`: in front of tab `i`, or one past the last.
+@budget(max_heap_allocs: 0)
+fn TabLayout.landing(l: TabLayout, x: f32, left: f32) -> u64 {
+    for i in 0..l.count { if x + left < l.x(i) + l.width(i) / 2.0 { return i } }
+    l.count
+}
+
+/// Where the bar is scrolled now: the tab that just became the open one is in view, or
+/// else the one the keyboard went to.
+@budget(max_heap_allocs: 0)
+fn TabBar.scrolled(s: TabBar, l: TabLayout, tabs: [Tab], open: Option<u64>) -> f32 {
+    let left = std.num.clamp<f32>(s.left, 0.0, l.most())
+    if open != s.seen && l.open is .Some(i) { left = l.reveal(i, left) }
+    else if s.look is .Some(id) && tab_place(tabs, id) is .Some(i) { left = l.reveal(i, left) }
+    std.f32.round(std.num.clamp<f32>(left, 0.0, l.most()))
+}
+
+/// The tab the keyboard is on. It starts on the open one.
+@budget(max_heap_allocs: 0)
+fn TabBar.place(s: TabBar, tabs: [Tab], open: Option<u64>) -> u64 {
+    if s.at is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
+    if open is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
+    0
+}
+
+/// Keeps the state of the bar and its list current, and returns what is left for the app to do.
+@budget(max_heap_allocs: 0)
+pub fn TabBar.apply(mut s: TabBar, e: TabEdit) -> TabChange {
+    match e.touch {
+        // These come from elsewhere, and don't know where the bar is scrolled.
+        .Pull(turn) => { if turn == s.turn { s.pull() }; return .None }
+        .Rows(r) => { let _ = s.list.apply(r); return .None }
+        .Go(id) => { s.go = .To(id); return .None }
+        _ => {}
+    }
+    s.left = e.left
+    s.seen = e.seen
+    s.look = .None
+    match e.touch {
+        .Scroll => .None
+        .Over(x) => { s.over = x; if x is .None { s.kept = .None }; .None }
+        // A press brings the keyboard along, without a key having been used.
+        .Focus(on) => { s.keys = on && s.drag is .None; .None }
+        .Mark(id) => { s.mark(id); .None }
+        .Press { id, x, part } => {
+            s.keys = false
+            s.drag = .Held { id, x, part }
+            s.waiting = false
+            s.turn = s.turn.wrapping_add(1)
+            .None
+        }
+        .Drag { id, x, toward } => { s.drag = .Moving { id, x, toward }; s.over = .None; .None }
+        .Cancel => { s.drag = .None; .None }
+        .Drop { id, before } => {
+            s.drag = .None
+            s.at = .Some(id)
+            s.look = .Some(id)
+            .Move { id, before }
+        }
+        .Open(id) => { s.drag = .None; s.at = .Some(id); s.shut(); .Open(id) }
+        .Close { id, next, kept } => {
+            s.drag = .None
+            s.kept = kept
+            if s.at == .Some(id) || e.keys { s.at = next; s.look = next }
+            if next is .None { s.listed = false }
+            .Close(id)
+        }
+        .CloseOthers(id) => { s.shut(); s.at = .Some(id); .CloseOthers(id) }
+        .CloseAll => { s.listed = false; s.at = .None; .CloseAll }
+        .List(open) => {
+            s.drag = .None
+            let .Some(i) = open else { s.shut(); return .None }
+            s.listed = true
+            s.over = .None
+            s.go = .List
+            s.list = Rows { at: i, top: (if i < LISTED { 0 } else { i + 1 - LISTED }).to_f32() * LOW }
+            .None
+        }
+        .Pull(_) | .Rows(_) | .Go(_) => .None
+    }
+}
+
+/// Moves the keyboard between the bar and its list, and keeps the bar scrolling while a dragged tab rests at
+/// its end. `bar` and `list` are where `tab_bar` and `tab_list` are, such as `ui.key("root").child("tabs")`.
+/// Call it after every `apply`.
+@inline
+pub fn TabBar.follow<Msg>(mut s: TabBar, bar: ui.Id, list: ui.Id, mut cmds: ui.Cmds<Msg>, on: |TabEdit| -> Msg) {
+    match s.go {
+        .Stay => {}
+        .Bar => cmds.focus(bar.child("strip"))
+        .List => cmds.focus(tab_rows_of(list))
+        .To(id) => cmds.focus(id)
+    }
+    s.go = .Stay
+    if s.waiting || s.pulled_to() == s.left { return }
+    s.waiting = true
+    cmds.after(frame(PULL_FPS), on(TabEdit { touch: .Pull(s.turn) }))
+}
+
+/// Closes the list, if it is open, and sends the keyboard back to the bar.
+@budget(max_heap_allocs: 0)
+priv fn TabBar.shut(mut s: TabBar) { if s.listed { s.listed = false; s.go = .Bar } }
+
+@budget(max_heap_allocs: 0)
+priv fn TabBar.mark(mut s: TabBar, id: u64) { s.at = .Some(id); s.look = .Some(id); s.keys = true }
+
+@budget(max_heap_allocs: 0)
+priv fn TabBar.pulled_to(s: TabBar) -> f32 { if s.drag is .Moving { toward: .Some(to), .. } { to } else { s.left } }
+
+@budget(max_heap_allocs: 0)
+priv fn TabBar.pull(mut s: TabBar) {
+    s.waiting = false
+    let to = s.pulled_to()
+    s.left = if to > s.left { std.num.min<f32>(s.left + PULL, to) } else { std.num.max<f32>(s.left - PULL, to) }
+}
+
+/// The bar, 23 points high and `width` wide. `open` is the `id` of the open tab. `label` names the bar for a
+/// screen reader.
+///
+/// A click opens a tab, its cross or a middle click closes it, and dragging moves it. When there isn't room
+/// for them all, every tab but the open one shrinks to its picture. From four tabs on a button with their number
+/// opens the `tab_list`. From the keyboard, Left, Right, Home and End go to a tab, Enter opens it, Delete closes
+/// it, Alt with Left or Right moves it, and Down opens the list.
+pub fn tab_bar<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TabBar, tabs: [Tab], open: Option<u64>, width: f32, on: |TabEdit| -> Msg) {
+    let place: Option<u64> = if open is .Some(id) { tab_place(tabs, id) } else { .None }
+    let l = tab_layout(tabs.len(), place, width, s.kept)
+    let left = s.scrolled(l, tabs, open)
+    let mark: Option<u64> = if s.keys && tabs.len() > 0 { .Some(s.place(tabs, open)) } else { .None }
+    let over: TabZone = if s.over is .Some(x) && s.drag is .None && !s.listed { l.at(x, left) } else { .Nothing }
+    let wide = std.num.max<f32>(std.f32.floor(width), 0.0)
+    let group = v.open_stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(TAB_H) })
+    let strip = v.open_stack("strip", ui.Box { w: .Fixed(wide), h: .Fixed(TAB_H) })
+    clipped(mut v, "tabs", l.room, TAB_H) { mut v =>
+        surface(mut v, "ground", l.room, TAB_H) { mut v =>
+            for i in 0..tabs.len() { if l.shows(i, left) { tab_art(mut v, l.x(i) - left, l.width(i), tabs[i], l.open == .Some(i), over, i) } }
+        }
+        v.decorative()
+        for i in 0..tabs.len() { if l.shows(i, left) { tab_node(mut v, l.x(i) - left, l.width(i), tabs, i, l) } }
+        surface(mut v, "over", l.room, TAB_H) { mut v =>
+            for i in 0..tabs.len() { if l.shows(i, left) { tab_top(mut v, l.x(i) - left, l.width(i), tabs[i], l.open == .Some(i), mark == .Some(i)) } }
+            if s.drag is .Moving { id, x, .. } && tab_place(tabs, id).is_some() {
+                let at = l.x(l.landing(x, left)) - left - 3.0
+                px(mut v, std.num.clamp<f32>(at, 0.0, std.num.max<f32>(l.room - 2.0, 0.0)), 0.0, 2.0, TAB_H, .Blue)
+            }
+        }
+        v.decorative()
+    }
+    if l.counted { count_button(mut v, l.room + TAB_GAP, tabs.len(), over == .Count || s.listed) }
+    v.end(move strip)
+    v.on_input { move ev =>
+        match bar_input(s, tabs, open, l, left, ev) { .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass }
+    }
+    if tabs.len() > 0 { v.describe(0, bar_words(label, tabs, open, s.place(tabs, open))) } else { v.describe(0, label) }
+    if over is .Tab { i, .. } && !l.crossed(i) { hint(mut v, "name", l.x(i) - left + l.width(i) / 2.0, TAB_H + 4.0, tabs[i].title) }
+    v.end(move group)
+}
+
+/// Whether any of tab `i` is in view.
+@budget(max_heap_allocs: 0)
+priv fn TabLayout.shows(l: TabLayout, i: u64, left: f32) -> bool { l.x(i) + l.width(i) > left && l.x(i) < left + l.room }
+
+/// Everything of a tab that goes under its picture.
+priv fn tab_art<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, t: Tab, open: bool, over: TabZone, i: u64) {
+    let (lit, cross): (bool, bool) = if over is .Tab { i: at, cross } && at == i { (true, cross) } else { (false, false) }
+    let ground: Tone = if open { .Front } else if lit { .Lift } else { .Panel }
+    px(mut v, x, 0.0, w, TAB_H, ground)
+    if t.picture.is_none() { px(mut v, x + NEAR, 3.0, TAB_ART.w, TAB_ART.h, if ground == .Lift { .Line } else { .Lift }) }
+    if w < NARROWEST { return }
+    let from = x + NEAR + TAB_ART.w + 6.0
+    let room = std.num.max<f32>(x + w - CROSS - 2.0 - from, 0.0)
+    // The title goes first: the note gets no more than a third.
+    let note_w = if open { std.f32.floor(std.num.min<f32>(width_of(t.note), room / 3.0) / CELL) * CELL } else { 0.0 }
+    let words: Pen = if open { .On(.Front) } else { .Text(.Paper) }
+    say_in(mut v, from, 5.0, room - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), t.title, words)
+    say_in(mut v, from + room - note_w, 5.0, note_w, t.note, words)
+    cross_art(mut v, x + w - CROSS, 0.0, if open { .On(.Front) } else if lit { .Text(.Paper) } else { .Text(.Muted) }, cross)
+}
+
+/// A cross 18 points wide in a line 23 high, on pink while the pointer is on it.
+priv fn cross_art<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, pen: Pen, lit: bool) {
+    if lit { px(mut v, x + 1.0, y + 4.0, 15.0, 15.0, .Pink) }
+    say_in(mut v, x + 5.0, y + 5.0, CELL, "×", if lit { .On(.Pink) } else { pen })
+}
+
+/// Everything of a tab that goes over its picture.
+priv fn tab_top<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, t: Tab, open: bool, marked: bool) {
+    if open { px(mut v, x, 0.0, w, 2.0, .Main) }
+    if t.mark.len() > 0 { for r in 0..6u64 { px(mut v, x, r.to_f32(), 6.0 - r.to_f32(), 1.0, .Green) } }
+    going_line(mut v, x, TAB_H - 2.0, w, t.going)
+    if marked { key_frame(mut v, x, 0.0, w, TAB_H) }
+}
+
+/// The line along the foot of a tab.
+priv fn going_line<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, going: Going) {
+    match going {
+        .Idle => {}
+        .Waiting => { let at: f32 = 0.0; while at < w { px(mut v, x + at, y, std.num.min<f32>(3.0, w - at), 2.0, .Muted); at += 6.0 } }
+        .Part(share) => px(mut v, x, y, std.f32.round(w * share_of(share)), 2.0, .Green)
+        .Asks => px(mut v, x, y, w, 2.0, .Blue)
+        .Failed => px(mut v, x, y, w, 2.0, .Red)
+    }
+}
+
+/// From 0 to 1, whatever comes in.
+@budget(max_heap_allocs: 0)
+priv fn share_of(x: f32) -> f32 { if std.f32.is_nan(x) { 0.0 } else { ui.clamp01(x) } }
+
+/// A tab's picture, and its words for a screen reader.
+priv fn tab_node<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, tabs: [Tab], i: u64, l: TabLayout) {
+    v.stack_ix(tabs[i].id, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if !tabs[i].picture.is_none() {
+            v.stack("art", ui.Box { w: .Hug, pad: ui.Insets { left: NEAR, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", TAB_ART, tabs[i].picture) }
+            v.decorative()
+        }
+        let cross: f32 = if l.crossed(i) { CROSS } else { 0.0 }
+        tell(mut v, "text", tab_words(tabs[i], i, l.count, l.open == .Some(i)), w - cross, TAB_H, if l.open == .Some(i) { ui.SELECTED } else { 0 })
+        if cross > 0.0 {
+            v.stack("end", ui.Box { w: .Hug, pad: ui.Insets { left: w - cross, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tell(mut v, "cross", "Close ${tabs[i].title}", cross, TAB_H, 0) }
+        }
+    }
+}
+
+priv fn count_button<Msg>(mut v: ui.View<Msg>, x: f32, count: u64, lit: bool) {
+    let w = COUNT_W - TAB_GAP
+    v.stack("count", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        surface(mut v, "art", w, TAB_H) { mut v =>
+            px(mut v, 0.0, 0.0, w, TAB_H, if lit { .Paper } else { .Panel })
+            let words = if count < 100 { "$count v" } else { "$count" }
+            let room = std.num.min<f32>(width_of(words), w - 4.0)
+            say_in(mut v, std.f32.floor((w - room) / 2.0), 5.0, room, words, if lit { .On(.Paper) } else { .Text(.Paper) })
+            speak(mut v, "All $count tabs")
+        }
+    }
+}
+
+/// What a tab is: "Slow Tide, 4 min, 2 of 7, open, saved, 40 percent".
+priv fn tab_words(t: Tab, i: u64, count: u64, open: bool) -> str {
+    let words = t.title.clone()
+    and_say(mut words, t.note)
+    and_say(mut words, "${i + 1} of $count")
+    if open { and_say(mut words, "open") }
+    and_say(mut words, t.mark)
+    and_say(mut words, going_words(t.going))
+    words
+}
+
+priv fn going_words(going: Going) -> str {
+    match going {
+        .Idle => "", .Waiting => "waiting", .Part(share) => "${percent(share)} percent", .Asks => "needs an answer", .Failed => "failed"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn percent(share: f32) -> u64 { std.f32.round(share_of(share) * 100.0).to_u64() }
+
+priv fn bar_words(label: str, tabs: [Tab], open: Option<u64>, i: u64) -> str {
+    let words = tab_words(tabs[i], i, tabs.len(), open == .Some(tabs[i].id))
+    "$label: $words"
+}
+
+/// Everything the bar does with an event.
+@budget(max_heap_allocs: 0)
+priv fn bar_input(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, left: f32, ev: ui.InputEvent) -> ui.Reply<TabEdit> {
+    match ev.kind {
+        .Key { .. } => bar_key(s, tabs, open, left, ev)
+        .Focus => bar_ask(.Focus(true), left, open)
+        .Blur => bar_ask(.Focus(false), left, open)
+        _ => bar_pointer(s, tabs, open, l, left, ev)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bar_ask(touch: TabTouch, left: f32, open: Option<u64>, keys: bool = false) -> ui.Reply<TabEdit> { .Send(TabEdit { touch, left, seen: open, keys }) }
+
+@budget(max_heap_allocs: 0)
+priv fn bar_pointer(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, left: f32, ev: ui.InputEvent) -> ui.Reply<TabEdit> {
+    let zone: TabZone = if ev.y >= 0.0 && ev.y < TAB_H { l.at(ev.x, left) } else { .Nothing }
+    match ev.kind {
+        .Down { button: .Left, .. } => match zone {
+            .Count => bar_ask(.List(.Some(s.place(tabs, open))), left, open)
+            .Tab { i, cross } => bar_ask(.Press { id: tabs[i].id, x: ev.x, part: if cross { .Cross } else { .Body } }, left, open)
+            .Nothing => bar_ask(.Focus(false), left, open)
+        }
+        .Down { button: .Middle, .. } => if zone is .Tab { i, .. } { bar_ask(.Press { id: tabs[i].id, x: ev.x, part: .Middle }, left, open) } else { .Pass }
+        .Move => match s.drag {
+            .None => if s.over is .Some(x) && l.at(x, left) == zone { .Pass } else { bar_ask(.Over(.Some(ev.x)), left, open) }
+            .Held { id, x, part } => if part == .Body && std.f32.abs(ev.x - x) >= SLACK { drag_tab(id, l, left, open, ev.x) } else { .Take }
+            .Moving { id, .. } => drag_tab(id, l, left, open, ev.x)
+        }
+        .Up { .. } => match s.drag {
+            .None => .Take
+            // The tabs may have changed since the press.
+            .Held { id, part, .. } => {
+                let here: bool = if zone is .Tab { i, cross } { tabs[i].id == id && cross == (part == .Cross) || tabs[i].id == id && part == .Middle } else { false }
+                if !here { return bar_ask(.Cancel, left, open) }
+                bar_ask(if part == .Body { .Open(id) } else { .Close { id, next: tab_after(tabs, id), kept: .Some(l.each) } }, left, open)
+            }
+            .Moving { id, .. } => {
+                let .Some(i) = tab_place(tabs, id) else { return bar_ask(.Cancel, left, open) }
+                let to = l.landing(ev.x, left)
+                if to == i || to == i + 1 { return bar_ask(.Cancel, left, open) }
+                bar_ask(.Drop { id, before: id_at(tabs, to) }, left, open)
+            }
+        }
+        .Leave => if s.over.is_some() || s.kept.is_some() { bar_ask(.Over(.None), left, open) } else { .Pass }
+        .Cancel => if s.drag is .None { .Pass } else { bar_ask(.Cancel, left, open) }
+        .Wheel { dx, dy, .. } => {
+            let to = std.num.clamp<f32>(left + (if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }), 0.0, l.most())
+            if to == left { .Pass } else { bar_ask(.Scroll, to, open) }
+        }
+        _ => .Pass
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn id_at(tabs: [Tab], i: u64) -> Option<u64> { if i < tabs.len() { .Some(tabs[i].id) } else { .None } }
+
+@budget(max_heap_allocs: 0)
+priv fn drag_tab(id: u64, l: TabLayout, left: f32, open: Option<u64>, x: f32) -> ui.Reply<TabEdit> {
+    let reach = std.num.min<f32>(BRINK, l.room / 4.0)
+    let toward: Option<f32> = if x < reach { .Some(0.0) } else if x > l.room - reach { .Some(l.most()) } else { .None }
+    bar_ask(.Drag { id, x, toward }, left, open)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bar_key(s: TabBar, tabs: [Tab], open: Option<u64>, left: f32, ev: ui.InputEvent) -> ui.Reply<TabEdit> {
+    let .Key { key, repeat } = ev.kind else { return .Pass }
+    if ev.mods.cmd || ev.mods.ctrl { return .Pass }
+    // A drag has the bar to itself until it ends.
+    if !(s.drag is .None) { return if key is .Escape { bar_ask(.Cancel, left, open) } else { .Take } }
+    let n = tabs.len()
+    if n == 0 { return .Pass }
+    let i = s.place(tabs, open)
+    let id = tabs[i].id
+    if ev.mods.opt {
+        return match key {
+            .Left => if i == 0 { .Take } else { bar_ask(.Drop { id, before: .Some(tabs[i - 1].id) }, left, open, true) }
+            .Right => if i + 1 == n { .Take } else { bar_ask(.Drop { id, before: id_at(tabs, i + 2) }, left, open, true) }
+            _ => .Pass
+        }
+    }
+    match key {
+        .Left => bar_ask(.Mark(tabs[if i > 0 { i - 1 } else { 0 }].id), left, open, true)
+        .Right => bar_ask(.Mark(tabs[std.num.min<u64>(i + 1, n - 1)].id), left, open, true)
+        .Home => bar_ask(.Mark(tabs[0].id), left, open, true)
+        .End => bar_ask(.Mark(tabs[n - 1].id), left, open, true)
+        .Enter | .Space => if repeat { .Take } else { bar_ask(.Open(id), left, open, true) }
+        .Delete | .Backspace => if repeat { .Take } else { bar_ask(.Close { id, next: tab_after(tabs, id), kept: .None }, left, open, true) }
+        .Down => bar_ask(.List(.Some(i)), left, open, true)
+        _ => .Pass
+    }
+}
+
+// The list
+
+/// Rows of the list before it scrolls.
+const LISTED: u64 = 12
+
+/// Where the rows of the `tab_list` at `at` are, for the keyboard.
+@budget(max_heap_allocs: 0)
+priv fn tab_rows_of(at: ui.Id) -> ui.Id { at.child("place").child("frame").child("tabs") }
+
+/// Every tab in a menu, with its note and what it is busy with. It draws nothing until the bar opens it. Draw
+/// it last, like a `menu`, with its top left corner at `x`, `y` in the window.
+///
+/// Up, Down, Home and End reach every tab, Enter opens one, Delete closes one and leaves the list open. Escape
+/// and a press outside close it, and `TabBar.follow` sends the keyboard back to the bar.
+pub fn tab_list<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, s: TabBar, tabs: [Tab], open: Option<u64>, x: f32, y: f32, width: f32, on: |TabEdit| -> Msg) {
+    if !s.listed || tabs.len() == 0 { return }
+    let at = v.scope_id().child(key)
+    let inner = std.num.max<f32>(std.f32.floor(width) - 2.0, 0.0)
+    let shown: Option<u64> = if open is .Some(id) && tab_place(tabs, id).is_some() { open } else { .None }
+    let stops: Vec<ui.Id> = [tab_rows_of(at)]
+    if shown is .Some(_) && tabs.len() > 1 { stops.push(entry_of(at, "others")) }
+    stops.push(entry_of(at, "all"))
+    let _ = menu(mut v, key, x, y, inner + 2.0, on(list_edit(s, .List(.None)))) { mut v =>
+        tab_rows(mut v, s, tabs, open, inner, stops[1], on)
+        surface(mut v, "rule", inner, 1.0) { mut v => px(mut v, 0.0, 0.0, inner, 1.0, .Line) }
+        if shown is .Some(id) && tabs.len() > 1 { entry(mut v, "others", "CLOSE THE OTHERS", inner, Entry {}, on(list_edit(s, .CloseOthers(id)))) }
+        entry(mut v, "all", "CLOSE ALL", inner, Entry { note: "${tabs.len()}", danger: true }, on(list_edit(s, .CloseAll)))
+    }
+    for i in 1..stops.len() {
+        bind(mut v, at, stops[i], .Up, ui.Mods {}, on(list_edit(s, .Go(stops[i - 1]))))
+        if i + 1 < stops.len() { bind(mut v, at, stops[i], .Down, ui.Mods {}, on(list_edit(s, .Go(stops[i + 1])))) }
+    }
+    // One of the rows is always the one the keyboard is on, so they are a single stop.
+    Stops { ids: move stops, frame: at, menu: false, walk: [], scrolls: false }.keys(mut v) { id => on(list_edit(s, .Go(id))) }
+}
+
+/// The list leaves the bar where it is scrolled.
+@budget(max_heap_allocs: 0)
+priv fn list_edit(s: TabBar, touch: TabTouch) -> TabEdit { TabEdit { touch, left: s.left, seen: s.seen } }
+
+priv fn tab_rows<Msg>(mut v: ui.View<Msg>, s: TabBar, tabs: [Tab], open: Option<u64>, w: f32, below: ui.Id, on: |TabEdit| -> Msg) {
+    let lines: Vec<Line> = [.Item(i) for i in 0..tabs.len()]
+    let height = std.num.min<u64>(tabs.len(), LISTED).to_f32() * LOW
+    let scrolls = tabs.len() > LISTED
+    let shape = Layout { head: GROUP, item: LOW, bar: if scrolls { w - BAR } else { w } }
+    let now = seen(lines, shape, s.list, height)
+    let at = s.list.marked(tabs.len())
+    clipped(mut v, "tabs", w, height) { mut v =>
+        surface(mut v, "ground", w, height) { mut v =>
+            for r in now.strips { row_of_tab(mut v, r.y - now.top, shape.bar, tabs[r.first], open == .Some(tabs[r.first].id), s.list.lights(r.first)) }
+        }
+        v.decorative()
+        v.list("list", ui.Box { w: .Fixed(shape.bar), h: .Fixed(height) }, now.list()) { mut v =>
+            for r in now.strips {
+                let i = r.first
+                v.stack_ix(tabs[i].id, ui.Box { w: .Fixed(shape.bar), h: .Fixed(LOW) }) { mut v =>
+                    if !tabs[i].picture.is_none() {
+                        v.stack("art", ui.Box { w: .Hug, pad: ui.Insets { left: NEAR, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", TAB_ART, tabs[i].picture) }
+                        v.decorative()
+                    }
+                    tell(mut v, "text", tab_words(tabs[i], i, tabs.len(), open == .Some(tabs[i].id)), shape.bar - CROSS, LOW, if open == .Some(tabs[i].id) { ui.SELECTED } else { 0 })
+                }
+            }
+        }
+        surface(mut v, "over", w, height) { mut v =>
+            for r in now.strips {
+                let y = r.y - now.top
+                if tabs[r.first].mark.len() > 0 { for k in 0..6u64 { px(mut v, 0.0, y + k.to_f32(), 6.0 - k.to_f32(), 1.0, .Green) } }
+                if at == .Some(r.first) { key_line(mut v, 0.0, y, LOW) }
+            }
+            scroll_bar(mut v, w - 7.0, now, s.list.drag is .Bar(_))
+        }
+        v.decorative()
+    }
+    v.on_input { move ev =>
+        match list_input(s, tabs, lines, shape, now, below, move ev) { .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass }
+    }
+    let i = s.list.line(tabs.len()) ?? 0
+    let words = tab_words(tabs[i], i, tabs.len(), open == .Some(tabs[i].id))
+    v.describe(0, "All tabs: $words")
+}
+
+priv fn row_of_tab<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, t: Tab, open: bool, lit: bool) {
+    if open { px(mut v, 0.0, y, w, LOW, .Chosen) } else if lit { px(mut v, 0.0, y, w, LOW, .Panel) }
+    if t.picture.is_none() { px(mut v, NEAR, y + 1.0, TAB_ART.w, TAB_ART.h, .Lift) }
+    let (busy, tone): (str, Tone) = match t.going {
+        .Idle => ("", .Paper), .Waiting => ("WAITS", .Muted), .Part(share) => ("${percent(share)}%", .Green), .Asks => ("ASKS", .Blue), .Failed => ("FAILED", .Red)
+    }
+    let from = NEAR + TAB_ART.w + 6.0
+    let right = w - CROSS - 2.0
+    let words: Pen = if open { .On(.Chosen) } else { .Text(.Paper) }
+    let quiet: Pen = if open { .On(.Chosen) } else { .Text(.Muted) }
+    let busy_w = width_of(busy)
+    say_in(mut v, right - busy_w, y + 3.0, busy_w, busy, if open { .On(.Chosen) } else { .Text(tone) })
+    if busy_w > 0.0 { right -= busy_w + SPACE }
+    let note_w = std.f32.floor(std.num.min<f32>(width_of(t.note), std.num.max<f32>(right - from, 0.0) / 3.0) / CELL) * CELL
+    say_in(mut v, right - note_w, y + 3.0, note_w, t.note, quiet)
+    if note_w > 0.0 { right -= note_w + SPACE }
+    say_in(mut v, from, y + 3.0, right - from, t.title, words)
+    say_in(mut v, w - CROSS + 5.0, y + 3.0, CELL, "×", quiet)
+}
+
+/// The rows scroll and walk like any long list. What is left is to turn a line into a tab.
+priv fn list_input(s: TabBar, tabs: [Tab], lines: [Line], shape: Layout, now: Seen, below: ui.Id, move ev: ui.InputEvent) -> ui.Reply<TabEdit> {
+    let last = tabs.len() - 1
+    let at = s.list.line(tabs.len()) ?? 0
+    match ev.kind {
+        .Key { key: .Delete, repeat } | .Key { key: .Backspace, repeat } => return if repeat { .Take } else { .Send(list_edit(s, list_close(tabs, at))) }
+        .Key { key: .Space, repeat } => return if repeat { .Take } else { .Send(list_edit(s, .Open(tabs[at].id))) }
+        .Key { key: .Down, .. } if at == last => return .Send(list_edit(s, .Go(below)))
+        .Down { .. } => ev.mods = ui.Mods {}
+        _ => {}
+    }
+    let under: Option<(u64, Zone)> = if now.at(ev.y) is .Some(r) { .Some((r.first, if ev.x >= shape.bar - CROSS { .Act } else { .Body })) } else { .None }
+    match rows_input(s.list, lines, shape, now, false, under, false, ev) {
+        .Send(e) => match e.touch {
+            .Open(i) => .Send(list_edit(s, .Open(tabs[i].id)))
+            .Act(i) => .Send(list_edit(s, list_close(tabs, i)))
+            .Tick { .. } | .TickAll | .Flip(_) | .Fold(_) | .Sort(_) => .Take
+            _ => .Send(list_edit(s, .Rows(e)))
+        }
+        .Take => .Take
+        .Pass => .Pass
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn list_close(tabs: [Tab], i: u64) -> TabTouch { .Close { id: tabs[i].id, next: tab_after(tabs, tabs[i].id), kept: .None } }

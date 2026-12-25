@@ -1,0 +1,160 @@
+/// One choice out of a few, as cards with a picture.
+namespace totem
+
+@derive(Copy, Eq, Show)
+pub struct RadioCards {
+    /// Room for all of them. As many cards as fit stand side by side.
+    pub width: f32
+    /// Width of one card, and height of its picture.
+    pub card: f32 = 176.0
+    pub art: f32 = 100.0
+}
+
+const CARD_GAP: f32 = 10.0
+/// The edge of a card. Its picture is this much narrower on both sides.
+const CARD_EDGE: f32 = 2.0
+priv const CARD_PAD: f32 = 8.0
+
+/// Where every card is.
+struct Deck { card: f32, across: u64, places: Vec<ui.Rect>, high: f32 }
+
+fn deck_of(choices: [Choice], opts: RadioCards) -> Deck {
+    let room = std.num.max<f32>(std.f32.floor(opts.width), 0.0)
+    let card = std.num.min<f32>(std.f32.floor(opts.card), room)
+    let across = std.num.max<f32>(std.f32.floor((room + CARD_GAP) / (card + CARD_GAP)), 1.0).to_u64()
+    let places: Vec<ui.Rect> = []
+    let y: f32 = 0.0
+    let i: u64 = 0
+    while i < choices.len() {
+        let end = std.num.min<u64>(i + across, choices.len())
+        let most: u64 = 0
+        for k in i..end { most = std.num.max<u64>(most, card_lines(choices[k], card).len()) }
+        // Picture, name and description, with air between and around them.
+        let h = 2.0 * CARD_EDGE + opts.art + CARD_PAD + LINE + (if most > 0 { 5.0 + most.to_f32() * LEADING } else { 0.0 }) + CARD_PAD
+        for k in i..end { places.push(ui.Rect.new((k - i).to_f32() * (card + CARD_GAP), y, card, h)) }
+        y += h + CARD_GAP
+        i = end
+    }
+    Deck { card, across, places, high: std.num.max<f32>(y - CARD_GAP, 0.0) }
+}
+
+priv fn card_lines(c: Choice, card: f32) -> Vec<str> {
+    break_lines(c.description, std.num.max<u64>((std.num.max<f32>(card - 2.0 * (CARD_EDGE + CARD_PAD), 0.0) / CELL).to_u64(), 1))
+}
+
+/// The card at `x`, `y`.
+@budget(max_heap_allocs: 0)
+fn Deck.at(d: Deck, x: f32, y: f32) -> Option<u64> {
+    for i in 0..d.places.len() {
+        let p = d.places[i]
+        if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h { return .Some(i) }
+    }
+    .None
+}
+
+/// Cards to choose one from, each with a picture, a name and its description. `art` paints picture `i` on a
+/// surface `card` less 4 points wide and `opts.art` high. A choice's `code` isn't drawn here.
+///
+/// The group is one Tab stop. The arrows choose the next card and the one before, past disabled ones and round
+/// at the ends. Home and End choose the first and the last.
+///
+/// ```blood
+/// totem.radio_cards(mut v, "look", "Look", choices, .Some(s.look), totem.RadioCards { width: 560.0 }, { mut v, i => sample(mut v, i) }) { i => .Look(i) }
+/// ```
+pub fn radio_cards<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, choices: [Choice], chosen: Option<u64>, opts: RadioCards,
+    art: |mut ui.View<Msg>, u64| -> (), on: |u64| -> Msg,
+) {
+    let d = deck_of(choices, opts)
+    let lit: Option<u64> = if chosen is .Some(i) && i < choices.len() { chosen } else { .None }
+    let me = v.scope_id().child(key)
+    let group = v.open_stack(key, ui.Box { w: .Fixed(std.num.max<f32>(std.f32.floor(opts.width), 0.0)), h: .Fixed(d.high) })
+    for i in 0..choices.len() {
+        let p = d.places[i]
+        let seat = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.x, top: p.y, right: 0.0, bottom: 0.0 } })
+        card_ground(mut v, choices[i], p, opts.art, lit == .Some(i))
+        v.stack("art", ui.Box { w: .Hug, pad: ui.Insets { left: CARD_EDGE, top: CARD_EDGE, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let quiet = v.style(ui.Style { opacity: if choices[i].disabled { DISABLED } else { 1.0 }, clip_children: true })
+            v.stack("picture", ui.Box { w: .Fixed(std.num.max<f32>(p.w - 2.0 * CARD_EDGE, 0.0)), h: .Fixed(opts.art), style: quiet }) { mut v => art(mut v, i) }
+        }
+        v.decorative()
+        card_edge(mut v, p, lit == .Some(i), i == (lit ?? 0), me)
+        v.end(move seat)
+    }
+    v.end(move group)
+    v.on_input { move ev => match radio_input(choices, d, lit, ev) { .Send(i) => .Send(on(i)), .Take => .Take, .Pass => .Pass } }
+    v.describe(0, radio_words(label, choices, lit))
+}
+
+priv fn card_ground<Msg>(mut v: ui.View<Msg>, c: Choice, p: ui.Rect, art: f32, lit: bool) {
+    let off = c.disabled
+    surface(mut v, "card", p.w, p.h) { mut v =>
+        dab(mut v, 0.0, 0.0, p.w, p.h, .Panel, off)
+        let y = CARD_EDGE + art + CARD_PAD
+        let x = CARD_EDGE + CARD_PAD
+        dot(mut v, x, y + 1.0, lit, off)
+        let room = std.num.max<f32>(p.w - 2.0 * x - 17.0, 0.0)
+        ink_in(mut v, x + 17.0, y, fit(c.name, (room / CELL).to_u64()), .Text(.Paper), off, CELL)
+        let lines = card_lines(c, p.w)
+        for i in 0..lines.len() { ink_in(mut v, x, y + LINE + 5.0 + i.to_f32() * LEADING, lines[i], .Text(.Muted), off, CELL) }
+        let words = c.name.clone()
+        and_say(mut words, c.description)
+        speak(mut v, words)
+        v.describe((if lit { ui.SELECTED } else { 0 }) | (if off { ui.DISABLED } else { 0 }), "")
+    }
+}
+
+/// A ring 11 points wide, with a dot in it when it is chosen.
+priv fn dot<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, off: bool) {
+    let ring: Tone = if on { .Main } else { .Muted }
+    dab(mut v, x + 3.0, y, 5.0, 1.0, ring, off)
+    dab(mut v, x + 3.0, y + 10.0, 5.0, 1.0, ring, off)
+    dab(mut v, x, y + 3.0, 1.0, 5.0, ring, off)
+    dab(mut v, x + 10.0, y + 3.0, 1.0, 5.0, ring, off)
+    for (dx, dy) in [(1.0f32, 1.0f32), (8.0, 1.0), (1.0, 9.0), (8.0, 9.0)] { dab(mut v, x + dx, y + dy, 2.0, 1.0, ring, off) }
+    for (dx, dy) in [(1.0f32, 2.0f32), (9.0, 2.0), (1.0, 8.0), (9.0, 8.0)] { dab(mut v, x + dx, y + dy, 1.0, 1.0, ring, off) }
+    if on { dab(mut v, x + 3.0, y + 4.0, 5.0, 3.0, ring, off); dab(mut v, x + 4.0, y + 3.0, 3.0, 5.0, ring, off) }
+}
+
+/// The edge of a card. The one the keyboard is on turns blue while the group has it.
+priv fn card_edge<Msg>(mut v: ui.View<Msg>, p: ui.Rect, lit: bool, here: bool, group: ui.Id) {
+    let (rest, ring) = (fill_of(v, if lit { .Main } else { .Line }), text_of(v, .Blue))
+    let edge = v.style(ui.Style {
+        border_w: if lit { CARD_EDGE } else { 1.0 }, border: .Some(rest), hover_border: .Some(rest)
+        pressed_border: .Some(ring), focus_for: if here { group } else { ui.Id.none() }
+    })
+    v.rect("edge", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: edge })
+    v.decorative()
+}
+
+priv fn radio_words(label: str, choices: [Choice], chosen: Option<u64>) -> str {
+    let .Some(i) = chosen else { return "$label, nothing chosen, ${choices.len()} choices" }
+    let words = "$label: ${choices[i].name}"
+    and_say(mut words, choices[i].description)
+    and_say(mut words, "${i + 1} of ${choices.len()}")
+    words
+}
+
+/// The card to choose for an event.
+@budget(max_heap_allocs: 0)
+priv fn radio_input(choices: [Choice], d: Deck, chosen: Option<u64>, ev: ui.InputEvent) -> ui.Reply<u64> {
+    let to: u64 = match ev.kind {
+        .Down { button: .Left, .. } => return .Take
+        .Up { button: .Left } => match d.at(ev.x, ev.y) { .Some(i) => i, .None => return .Take }
+        .Key { repeat, .. } => {
+            let .Some(k) = plain_key(ev) else { return .Pass }
+            if choices.len() == 0 { return .Pass }
+            if k is .Space | .Enter {
+                if repeat || chosen.is_some() { return .Take }
+                next_choice(choices, choices.len() - 1, true)
+            } else {
+                // Nothing chosen yet: the arrows come in from the ends.
+                let n = choices.len()
+                let at = chosen ?? (if k is .Right | .Down { n - 1 } else { 0 })
+                match choice_key(choices, at, k) { .Some(i) => i, .None => return .Pass }
+            }
+        }
+        _ => return .Pass
+    }
+    if choices[to].disabled || chosen == .Some(to) { .Take } else { .Send(to) }
+}

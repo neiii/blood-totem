@@ -1,0 +1,115 @@
+/// Colours that change while an app runs, and whether letters can be read in them.
+namespace totem.theme_tests
+
+@derive(Copy, Eq)
+enum Msg { Noop }
+
+fn sets() -> Vec<(str, totem.Theme)> { [("Black", totem.Theme {}), ("Day", totem.Theme.day())] }
+
+// Contrast, as WCAG 2 measures it
+
+fn channel(x: u32) -> f64 {
+    let c = (x & 255).to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+fn luminance(rgb: u32) -> f64 { 0.2126 * channel(rgb >> 16) + 0.7152 * channel(rgb >> 8) + 0.0722 * channel(rgb) }
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.num.max<f64>(x, y) + 0.05) / (std.num.min<f64>(x, y) + 0.05)
+}
+
+test "letters keep a contrast of 4.5 to 1 in every set, but for two in Black" {
+    let missed: Vec<str> = []
+    for (name, t) in sets() {
+        for tone in totem.TONES {
+            let s = t.of(tone)
+            if contrast(s.on, s.fill) < 4.5 { missed.push("$name $tone on") }
+        }
+        for tone in [totem.Tone.Paper, .Muted, .Line, .Blue, .Green, .Red, .Pink, .Amber] {
+            let low = false
+            for ground in [totem.Tone.Ink, .Side, .Panel, .Lift] {
+                if contrast(t.of(tone).text, t.of(ground).fill) < 4.5 {
+                    if tone == .Line { low = true } else { missed.push("$name $tone on $ground") }
+                }
+            }
+            if low { missed.push("$name $tone") }
+        }
+    }
+    // Dimmed letters on a ticked row miss by a hundredth, and stay as they always were. `Line` is for lines.
+    assert missed == ["Black Tone.Muted on Tone.Lift", "Black Tone.Line"]
+}
+
+test "without a theme every tone is what the default theme says" {
+    let t = totem.Theme {}
+    for i in 0..totem.TONES.len() {
+        let tone = totem.TONES[i]
+        assert tone.place() == i && ui.Color.from_rgb(t.of(tone).fill, 1.0) == tone.color()
+    }
+}
+
+// Reaching every piece
+
+struct State { theme: Option<totem.Theme> = .None }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.theme is .Some(t) { totem.use_theme(mut v, t) }
+    v.col("root", ui.Box {}) { mut v =>
+        totem.surface(mut v, "art", 100.0, 20.0) { mut v =>
+            totem.px(mut v, 0.0, 0.0, 50.0, 20.0, .Blue)
+            totem.ink(mut v, 0.0, 0.0, "a", .Blue)
+            totem.ink_on(mut v, 0.0, 0.0, "b", .Blue)
+        }
+        v.scope<Msg, u8>("in", { move _m => .Noop }) { mut v => totem.surface(mut v, "scoped", 10.0, 10.0) { mut v => totem.px(mut v, 0.0, 0.0, 5.0, 5.0, .Edge) } }
+        v.memo("kept", s.theme ?? totem.Theme {}, memo_part)
+    }
+}
+
+fn memo_part(mut v: ui.View<Msg>, _t: totem.Theme) { totem.surface(mut v, "memo", 10.0, 10.0) { mut v => totem.px(mut v, 0.0, 0.0, 5.0, 5.0, .Side) } }
+
+fn odd() -> totem.Theme {
+    totem.Theme { blue: totem.Shade { fill: 0x010203, text: 0x040506, on: 0x070809 }, edge: totem.Shade.of(0x0a0b0c, 0), side: totem.Shade.of(0x0d0e0f, 0) }
+}
+
+/// Areas, then letters, in the order they were painted.
+fn inks(w: ui.Scene<Msg>) -> str {
+    let out: str = ""
+    for p in w.slab.v.decl.paints { for t in [0x010203u32, 0x0a0b0c, 0x0d0e0f, 0x7aa8ff, 0xecebe6, 0x07070a] { if p.mark.fill == ui.Color.from_rgb(t, 1.0) { out.push("${t} ") } } }
+    for p in w.slab.v.decl.paint_texts { out.push("${p.rgb[0]}.${p.rgb[1]}.${p.rgb[2]} ") }
+    out
+}
+
+test "a theme reaches areas, letters, letters on areas, scopes and memos, with the next frame" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 200.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let plain = "${0x7aa8ffu32} ${0xecebe6u32} ${0x07070au32} 122.168.255 7.7.10 "
+    assert inks(w) == plain
+    s.theme = .Some(odd())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert inks(w) == "${0x010203u32} ${0x0a0b0cu32} ${0x0d0e0fu32} 4.5.6 7.8.9 "
+    s.theme = .None
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert inks(w) == plain
+}
+
+test "every part of a theme changes its stamp" {
+    let base = totem.Theme {}
+    let one = totem.Shade.of(1, 2)
+    let all: Vec<totem.Theme> = [
+        base, totem.Theme { light: true }, totem.Theme { paper: one }, totem.Theme { muted: one }, totem.Theme { edge: one }, totem.Theme { main: one }
+        totem.Theme { scrim: 1 }, totem.Theme { scrim_alpha: 0.5 }, totem.Theme { blue: totem.Shade { text: 1, ..base.blue } }, totem.Theme { blue: totem.Shade { on: 1, ..base.blue } }
+    ]
+    for i in 0..all.len() { for k in 0..i { assert ui.Stamp.stamp(all[i]) != ui.Stamp.stamp(all[k]) } }
+    assert ui.Stamp.stamp(base) == ui.Stamp.stamp(totem.Theme {})
+}
+
+test "a light theme asks for a light window" {
+    assert totem.Theme.day().window() is .Light && totem.Theme {}.window() is .Dark
+    let b = totem.Theme.day().backdrop(24.0, .Side)
+    assert b.bg == .Some(ui.Color.from_rgb(0xf1efe8, 1.0)) && b.pad.left == 24.0
+}

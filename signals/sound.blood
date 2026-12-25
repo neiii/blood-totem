@@ -1,0 +1,65 @@
+/// Listening to something: a button that plays it, and what it looks like as a wave.
+namespace totem
+
+/// Plays or stops one thing. It says "Play" or "Stop" and `name`, so give it the name of what it plays.
+pub fn play_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, playing: bool, move msg: Msg) {
+    let seat = v.open_stack(key, ui.Box { w: .Fixed(27.0), h: .Fixed(27.0) })
+    layer(mut v, "idle", .Idle) { mut v => if playing { play_face(mut v, .Pink, 0.0, true) } else {
+        outline(mut v, 3.0, 3.0, 21.0, 21.0, .Pink)
+        sprite(mut v, 3.0, 3.0, totem.art.PLAY, .Pink)
+    } }
+    layer(mut v, "hover", .Hover) { mut v => play_face(mut v, .Pink, 0.0, playing) }
+    layer(mut v, "down", .Press) { mut v => play_face(mut v, .Paper, 1.0, playing) }
+    press_area(mut v, if playing { "Stop $name" } else { "Play $name" }, .Blue, false, move msg) { mut _v => () }
+    v.end(move seat)
+}
+
+/// A square or a triangle on a solid ground, `down` points low.
+priv fn play_face<Msg>(mut v: ui.View<Msg>, ground: Tone, down: f32, playing: bool) {
+    px(mut v, 3.0, 3.0, 21.0, 21.0, ground)
+    if playing { dab_on(mut v, 9.0, 9.0 + down, 9.0, 9.0, ground, false) } else { stamp_on(mut v, 3.0, 3.0 + down, totem.art.PLAY, ground, false) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Wave {
+    pub width: f32 = 120.0
+    pub height: f32 = 23.0
+    /// How much of it has been played, from 0 to 1.
+    pub played: f64 = 0.0
+}
+
+/// The loudness of a sound over its length, with the played part lit. `peaks` run from 0 to 1, and there can
+/// be any number of them: each bar is as high as the loudest it covers. It takes no input. For jumping to a
+/// place, use a `scrubber`.
+pub fn waveform<Msg>(mut v: ui.View<Msg>, key: str, name: str, peaks: [f64], opts: Wave) {
+    let (w, h) = (std.num.max<f32>(std.f32.floor(opts.width), 0.0), std.num.max<f32>(std.f32.floor(opts.height), 1.0))
+    let played = level_of(opts.played)
+    surface(mut v, key, w, h) { mut v =>
+        let bars = wave_bars(peaks, ((w + 1.0) / 3.0).to_u64(), h)
+        let lit = std.f64.round(bars.len().to_f64() * played).to_u64()
+        for i in 0..bars.len() {
+            px(mut v, i.to_f32() * 3.0, std.f32.floor((h - bars[i]) / 2.0), 2.0, bars[i], if i < lit { .Pink } else { .Muted })
+        }
+        speak(mut v, "$name, ${std.f64.round(played * 100.0).to_u64()} percent played")
+    }
+}
+
+/// How high each of `n` bars is, in a wave `h` points high. They grow by two points, so that all share one
+/// centre line.
+fn wave_bars(peaks: [f64], n: u64, h: f32) -> Vec<f32> {
+    let least: f32 = if h.to_u64() % 2 == 1 { 1.0 } else { 2.0 }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let loudest: f64 = 0.0
+        let from = i * peaks.len() / n
+        // Every bar covers a peak, even when there are fewer peaks than bars.
+        let end = std.num.min<u64>(std.num.max<u64>((i + 1) * peaks.len() / n, from + 1), peaks.len())
+        for k in from..end { loudest = std.num.max<f64>(loudest, level_of(peaks[k])) }
+        out.push(std.num.min<f32>(least + 2.0 * std.f32.round((h - least) / 2.0 * loudest.to_f32()), h))
+    }
+    out
+}
+
+/// From 0 to 1, whatever comes in.
+@budget(max_heap_allocs: 0)
+priv fn level_of(x: f64) -> f64 { if std.f64.is_nan(x) { 0.0 } else { std.num.clamp<f64>(x, 0.0, 1.0) } }
