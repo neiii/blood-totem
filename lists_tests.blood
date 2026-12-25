@@ -1,0 +1,647 @@
+/// The long lists, driven by pointer and keyboard without a window.
+namespace totem.lists_tests
+
+@derive(Eq)
+enum Msg { List(totem.RowsEdit), Search(totem.Draft) }
+
+struct State {
+    rows: totem.Rows = totem.Rows {}
+    lines: Vec<totem.Line> = []
+    did: Vec<totem.Change> = []
+    tiles: bool = false
+    drags: bool = true
+    lamps: bool = true
+    all: bool = false
+    open: Option<u64> = .None
+    ticked: Vec<u64> = []
+    height: f32 = 400.0
+    text: str = ""
+}
+
+const W: f32 = 600.0
+/// The table's head, and one of its rows.
+const HEAD: f32 = 23.0
+const ROW: f32 = 19.0
+
+fn columns() -> Vec<totem.Column> {
+    [totem.Column { name: totem.TICKS, width: 9.0 }, totem.Column { name: totem.LAMPS, width: 9.0 }, totem.Column { name: "NAME", sorts: true }]
+}
+
+fn State.row(s: State, i: u64) -> totem.Row {
+    totem.Row { cells: [.Tick, .Lamp(i % 2 == 0), .Text { text: "Tape $i" }], open: s.open == .Some(i), ticked: s.ticked.contains(i) }
+}
+
+fn State.tile(s: State, i: u64) -> totem.Tile {
+    totem.Tile { title: "Tape $i", note: "4 min", lamp: if s.lamps { .Some(i % 2 == 0) } else { .None }, open: s.open == .Some(i), ticked: s.ticked.contains(i) }
+}
+
+fn State.grid(s: State) -> totem.Tiles { totem.Tiles { width: W, height: s.height, drags: s.drags } }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+        if s.tiles {
+            totem.tiles(mut v, "list", "Tapes", s.rows, s.lines, s.grid(), { i => s.tile(i) }) { e => .List(e) }
+        } else {
+            totem.table(mut v, "list", "Tapes", s.rows, s.lines, columns(), totem.Table { width: W, height: s.height, drags: s.drags, all: s.all }, { i => s.row(i) }) { e => .List(e) }
+        }
+        totem.text_input(mut v, "find", "Find", s.text, totem.TextInput {}) { move d => .Search(move d) }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .List(e) => {
+            let c = s.rows.apply(e)
+            if c != .None { s.did.push(c) }
+            s.rows.follow(mut cmds) { e => .List(e) }
+        }
+        .Search(d) => s.text = d.text.clone()
+    }
+    move cmds
+}
+
+fn open(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024, W, 500.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// `n` items, and nothing else.
+fn many(n: u64) -> State { State { lines: [.Item(i) for i in 0..n] } }
+
+/// The middle of table row `i` while the list is at the top.
+fn y_of(i: u64) -> f32 { HEAD + ROW * i.to_f32() + 9.0 }
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    send(mut w, mut s, .Down { x, y })
+    send(mut w, mut s, .Up { x, y })
+}
+
+fn drag(mut w: ui.Scene<Msg>, mut s: State, from: (f32, f32), to: (f32, f32)) {
+    send(mut w, mut s, .Down { x: from.0, y: from.1 })
+    send(mut w, mut s, .Move { x: to.0, y: to.1 })
+}
+
+fn key(mut w: ui.Scene<Msg>, mut s: State, k: ui.KeyIn, mods: ui.Mods) { send(mut w, mut s, .Key { key: k, mods }) }
+
+fn press(mut w: ui.Scene<Msg>, mut s: State, k: ui.KeyIn) { key(mut w, mut s, k, ui.Mods {}) }
+
+/// A letter as a window reports it: typed text, not a named key.
+fn type_x(mut w: ui.Scene<Msg>, mut s: State, shift: bool) {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: if shift { 2 } else { 0 }, a: 0, b: if shift { 88 } else { 120 }, t_ns: 0 }
+    let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut s, draw, on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn body() -> ui.Id { ui.key("root").child("list").child("body") }
+
+fn focus(mut w: ui.Scene<Msg>, mut s: State) { send(mut w, mut s, .Focus { id: body() }) }
+
+/// What a screen reader says about a line of the table.
+fn says(w: ui.Scene<Msg>, line: u64) -> str { w.a11y.speak(body().child("list").child("$line")) }
+
+/// Lets `n` frames of 16 ms go by from `now`, and returns the time after them.
+fn wait(mut w: ui.Scene<Msg>, mut s: State, now: u64, n: u64) -> u64 {
+    let t = now
+    for _ in 0..n { t += 16_000_000; send(mut w, mut s, .Tick { now_ns: t }) }
+    t
+}
+
+// Pointer
+
+test "a click opens a row, and the box and lamp act on their own" {
+    let s = many(50)
+    let w = open(s)
+    click(mut w, mut s, 200.0, y_of(3))
+    click(mut w, mut s, 12.0, y_of(4))
+    click(mut w, mut s, 29.0, y_of(5))
+    assert s.did == [totem.Change.Open(3), .Tick { first: 4, last: 4 }, .Flip(5)]
+}
+
+test "a click opens a row that can't be dragged too" {
+    let s = many(50)
+    s.drags = false
+    let w = open(s)
+    click(mut w, mut s, 200.0, y_of(3))
+    drag(mut w, mut s, (200.0, y_of(5)), (200.0, y_of(9)))
+    send(mut w, mut s, .Up { x: 200.0, y: y_of(9) })
+    assert s.did == [totem.Change.Open(3), .Open(5)]
+}
+
+test "a shaky click is still a click" {
+    let s = many(50)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(3)), (202.0, y_of(3) + 2.0))
+    send(mut w, mut s, .Up { x: 202.0, y: y_of(3) + 2.0 })
+    assert s.did == [totem.Change.Open(3)]
+}
+
+test "a dragged row lands in front of the line it is dropped on" {
+    let s = many(50)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(2)), (200.0, y_of(6) - 5.0))
+    send(mut w, mut s, .Up { x: 200.0, y: y_of(6) - 5.0 })
+    assert s.did == [totem.Change.Move { line: 2, before: 6 }]
+}
+
+test "a row dropped where it was changes nothing" {
+    let s = many(50)
+    let w = open(s)
+    for y in [y_of(2) + 5.0, y_of(1) + 5.0, y_of(3) - 5.0] {
+        drag(mut w, mut s, (200.0, y_of(2)), (300.0, y))
+        send(mut w, mut s, .Up { x: 300.0, y })
+    }
+    assert s.did.len() == 0
+}
+
+test "the first row dragged up and the last one dragged down stay where they are" {
+    let s = many(5)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(0)), (200.0, -30.0))
+    send(mut w, mut s, .Up { x: 200.0, y: -30.0 })
+    drag(mut w, mut s, (200.0, y_of(4)), (200.0, 390.0))
+    send(mut w, mut s, .Up { x: 200.0, y: 390.0 })
+    assert s.did.len() == 0
+    drag(mut w, mut s, (200.0, y_of(0)), (200.0, 390.0))
+    send(mut w, mut s, .Up { x: 200.0, y: 390.0 })
+    assert s.did == [totem.Change.Move { line: 0, before: 5 }]
+}
+
+test "the wheel scrolls and stops at both ends" {
+    let s = many(50)
+    let w = open(s)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 60.0 })
+    assert s.rows.top == 60.0
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 100000.0 })
+    assert s.rows.top == 50.0 * ROW - (s.height - HEAD)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: -100000.0 })
+    assert s.rows.top == 0.0
+}
+
+test "a slow trackpad adds up, and the rows still stand on whole points" {
+    let s = many(50)
+    let w = open(s)
+    for _ in 0..9u64 { send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 0.3 }) }
+    assert std.f32.abs(s.rows.top - 2.7) < 0.001
+    let r = w.rect_of(body().child("list").child("1")) ?? ui.Rect.zero()
+    assert r.y == HEAD + ROW - 3.0
+}
+
+test "Escape calls a drag off" {
+    let s = many(50)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(2)), (200.0, y_of(6)))
+    press(mut w, mut s, .Escape)
+    send(mut w, mut s, .Up { x: 200.0, y: y_of(6) })
+    assert s.did.len() == 0
+}
+
+test "a list that changes under a drag drops nothing it no longer has" {
+    let s = many(50)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(9)), (200.0, y_of(2)))
+    s.lines = [.Item(0), .Item(1)]
+    send(mut w, mut s, .Up { x: 200.0, y: y_of(1) })
+    assert s.did.len() == 0
+}
+
+// Scrolling on at the edge
+
+test "the list scrolls on while a dragged row rests at the edge" {
+    let s = many(50)
+    let w = open(s)
+    let t = wait(mut w, mut s, 0, 1)
+    drag(mut w, mut s, (200.0, y_of(2)), (200.0, s.height - 4.0))
+    t = wait(mut w, mut s, t, 5)
+    let early = s.rows.top
+    assert early > 0.0
+    t = wait(mut w, mut s, t, 5)
+    assert s.rows.top > early
+    // It stops at the end, and the row can be dropped there.
+    t = wait(mut w, mut s, t, 200)
+    assert s.rows.top == 50.0 * ROW - (s.height - HEAD)
+    assert w.next_deadline_ns() is .None
+    send(mut w, mut s, .Up { x: 200.0, y: s.height - 1.0 })
+    assert s.did == [totem.Change.Move { line: 2, before: 50 }]
+}
+
+test "moving at the edge scrolls no faster than resting there" {
+    let (still, busy) = (many(500), many(500))
+    let (a, b) = (open(still), open(busy))
+    drag(mut a, mut still, (200.0, y_of(2)), (200.0, 396.0))
+    drag(mut b, mut busy, (200.0, y_of(2)), (200.0, 396.0))
+    let t: u64 = 0
+    for i in 0..10u64 {
+        send(mut b, mut busy, .Move { x: 200.0 + i.to_f32(), y: 396.0 })
+        let _ = wait(mut a, mut still, t, 1)
+        t = wait(mut b, mut busy, t, 1)
+    }
+    assert still.rows.top > 0.0 && busy.rows.top == still.rows.top
+}
+
+test "scrolling at the edge ends with the drag, or when the pointer comes back" {
+    let s = many(500)
+    let w = open(s)
+    drag(mut w, mut s, (200.0, y_of(2)), (200.0, 480.0))
+    let t = wait(mut w, mut s, 0, 5)
+    send(mut w, mut s, .Move { x: 200.0, y: 200.0 })
+    t = wait(mut w, mut s, t, 1)
+    let top = s.rows.top
+    t = wait(mut w, mut s, t, 5)
+    assert top > 0.0 && s.rows.top == top
+    // Past the top edge it runs back.
+    send(mut w, mut s, .Move { x: 200.0, y: -40.0 })
+    t = wait(mut w, mut s, t, 2)
+    assert s.rows.top < top
+    press(mut w, mut s, .Escape)
+    t = wait(mut w, mut s, t, 1)
+    top = s.rows.top
+    t = wait(mut w, mut s, t, 5)
+    assert s.rows.top == top && s.did.len() == 0
+}
+
+// Keyboard
+
+test "Tab reaches the list, and the keys work it" {
+    let s = many(50)
+    let w = open(s)
+    let tabs: u64 = 0
+    while s.rows.at == 0 && tabs < 8 {
+        press(mut w, mut s, .Tab)
+        press(mut w, mut s, .Down)
+        tabs += 1
+    }
+    assert s.rows.at == 1
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Space)
+    press(mut w, mut s, .Char { ch: 120 })
+    press(mut w, mut s, .Enter)
+    key(mut w, mut s, .Down, ui.Mods { opt: true })
+    assert s.did == [totem.Change.Flip(2), .Tick { first: 2, last: 2 }, .Open(2), .Move { line: 2, before: 4 }]
+    assert s.rows.at == 3
+    press(mut w, mut s, .End)
+    assert s.rows.at == 49 && s.rows.top > 0.0
+}
+
+test "the rows are one Tab stop" {
+    let s = many(50)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Tab)
+    press(mut w, mut s, .Down)
+    assert s.rows.at == 0 && w.focused() != body()
+}
+
+test "Page Up and Down move by what fits, and Home goes back" {
+    let s = many(500)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .PageDown)
+    assert s.rows.at == 19
+    press(mut w, mut s, .PageDown)
+    press(mut w, mut s, .PageUp)
+    assert s.rows.at == 19
+    press(mut w, mut s, .Home)
+    assert s.rows.at == 0 && s.rows.top == 0.0
+}
+
+test "Shift with X ticks everything since the last one" {
+    let s = many(50)
+    let w = open(s)
+    click(mut w, mut s, 12.0, y_of(3))
+    s.rows.at = 9
+    key(mut w, mut s, .Char { ch: 88 }, ui.Mods { shift: true })
+    assert s.did == [totem.Change.Tick { first: 3, last: 3 }, .Tick { first: 3, last: 9 }]
+}
+
+test "X works as a window types it, and walking to the far end keeps the range's start" {
+    let s = many(50)
+    let w = open(s)
+    focus(mut w, mut s)
+    for _ in 0..3u64 { press(mut w, mut s, .Down) }
+    type_x(mut w, mut s, false)
+    for _ in 0..4u64 { press(mut w, mut s, .Down) }
+    type_x(mut w, mut s, true)
+    assert s.did == [totem.Change.Tick { first: 3, last: 3 }, .Tick { first: 3, last: 7 }]
+}
+
+test "Shift with the box ticks a range in either direction" {
+    let s = many(50)
+    let w = open(s)
+    click(mut w, mut s, 12.0, y_of(8))
+    s.rows.at = 0
+    let e = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 2, a: 12 * 16, b: (y_of(5) * 16.0).to_i32(), t_ns: 0 }
+    let _ = ui.engine.dispatch_host_event_with(e, mut w, mut s, draw, on)
+    assert s.did == [totem.Change.Tick { first: 8, last: 8 }, .Tick { first: 5, last: 8 }]
+}
+
+test "a range never reaches past the end of a list that got shorter" {
+    let s = many(50)
+    let w = open(s)
+    click(mut w, mut s, 12.0, y_of(15))
+    s.lines = [.Item(i) for i in 0..5u64]
+    focus(mut w, mut s)
+    key(mut w, mut s, .Char { ch: 88 }, ui.Mods { shift: true })
+    assert s.did == [totem.Change.Tick { first: 15, last: 15 }, .Tick { first: 4, last: 4 }]
+}
+
+test "Alt moves nothing past either end" {
+    let s = many(50)
+    let w = open(s)
+    focus(mut w, mut s)
+    key(mut w, mut s, .Up, ui.Mods { opt: true })
+    assert s.did.len() == 0 && s.rows.at == 0
+    press(mut w, mut s, .End)
+    key(mut w, mut s, .Down, ui.Mods { opt: true })
+    assert s.did.len() == 0 && s.rows.at == 49
+    key(mut w, mut s, .Up, ui.Mods { opt: true })
+    assert s.did == [totem.Change.Move { line: 49, before: 48 }] && s.rows.at == 48
+}
+
+test "Alt leaves a list alone whose rows can't be moved" {
+    let s = many(50)
+    s.drags = false
+    let w = open(s)
+    focus(mut w, mut s)
+    key(mut w, mut s, .Down, ui.Mods { opt: true })
+    assert s.did.len() == 0 && s.rows.at == 0
+}
+
+test "the keyboard's line is marked only after a key" {
+    let s = many(50)
+    let w = open(s)
+    assert s.rows.marked(50) is .None
+    click(mut w, mut s, 200.0, y_of(3))
+    assert s.rows.marked(50) is .None && s.rows.at == 3
+    press(mut w, mut s, .Down)
+    assert s.rows.marked(50) == .Some(4)
+    click(mut w, mut s, 12.0, y_of(6))
+    assert s.rows.marked(50) is .None
+}
+
+// Groups
+
+test "the head's box ticks everything, and a head's button is its own" {
+    let s = many(5)
+    s.lines = [.Head { name: "Side A 2", action: "ALL OFF" }, .Item(0), .Item(1)]
+    let w = open(s)
+    click(mut w, mut s, 12.0, 10.0)
+    click(mut w, mut s, 200.0, 34.0)
+    click(mut w, mut s, 560.0, 34.0)
+    s.tiles = true
+    let w = open(s)
+    click(mut w, mut s, 520.0, 12.0)
+    click(mut w, mut s, 480.0, 12.0)
+    assert s.did == [totem.Change.TickAll, .Fold(0), .Act(0), .Act(0), .Fold(0)]
+}
+
+test "a group's head folds with Enter and never moves" {
+    let s = many(5)
+    s.lines = [.Head { name: "Side A" }, .Item(0), .Head { name: "Side B" }, .Item(1)]
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Enter)
+    key(mut w, mut s, .Down, ui.Mods { opt: true })
+    drag(mut w, mut s, (200.0, HEAD + 11.0), (200.0, 300.0))
+    send(mut w, mut s, .Up { x: 200.0, y: 300.0 })
+    assert s.did == [totem.Change.Fold(0), .Fold(0)]
+}
+
+// Tiles
+
+test "tiles take the same edits, and arrows go across and down" {
+    let s = many(50)
+    s.tiles = true
+    let w = open(s)
+    click(mut w, mut s, 100.0, 60.0)
+    click(mut w, mut s, 24.0, 20.0)
+    assert s.did == [totem.Change.Open(0), .Tick { first: 0, last: 0 }]
+    press(mut w, mut s, .Right)
+    press(mut w, mut s, .Down)
+    assert s.rows.at == 4
+    key(mut w, mut s, .Up, ui.Mods { opt: true })
+    assert s.did[2] == .Move { line: 4, before: 1 } && s.rows.at == 1
+}
+
+test "a dragged tile lands beside the one it is dropped on" {
+    let s = many(50)
+    s.tiles = true
+    let w = open(s)
+    let step = s.grid().picture().w + 11.0
+    // Past the middle of the third tile.
+    let x = 12.0 + step * 2.0 + step * 0.7
+    drag(mut w, mut s, (60.0, 60.0), (x, 60.0))
+    send(mut w, mut s, .Up { x, y: 60.0 })
+    assert s.did == [totem.Change.Move { line: 0, before: 3 }]
+}
+
+test "a tile's lamp flips it, and one without a lamp opens" {
+    let s = many(50)
+    s.tiles = true
+    let w = open(s)
+    let p = s.grid().picture()
+    let (x, y) = (12.0 + p.w - 8.0, 9.0 + p.h + 14.0)
+    click(mut w, mut s, x, y)
+    s.lamps = false
+    click(mut w, mut s, x, y)
+    assert s.did == [totem.Change.Flip(0), .Open(0)]
+}
+
+test "switching between table and tiles halfway down keeps the place" {
+    let s = many(500)
+    let w = open(s)
+    focus(mut w, mut s)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 250.0 * ROW })
+    s.rows.at = 252
+    s.tiles = true
+    let (first, end) = s.grid().in_view(s.rows, s.lines)
+    assert first <= 250 && 250 < first + 3 && end > 252 && s.rows.at == 252
+    let w = open(s)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 1.0 })
+    // And back again.
+    s.tiles = false
+    let w = open(s)
+    click(mut w, mut s, 200.0, y_of(0))
+    assert s.did == [totem.Change.Open(first)]
+}
+
+test "tiles that get narrower keep their place" {
+    let s = many(500)
+    s.tiles = true
+    let w = open(s)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 8000.0 })
+    let (first, _) = s.grid().in_view(s.rows, s.lines)
+    let (then, end) = totem.Tiles { width: 420.0, ..s.grid() }.in_view(s.rows, s.lines)
+    assert first > 100 && then <= first && first < end
+}
+
+// Odd sizes
+
+test "a list that got shorter shows its end instead of nothing" {
+    let s = many(500)
+    s.rows.top = 9000.0
+    s.lines = [.Item(i) for i in 0..30u64]
+    let w = open(s)
+    click(mut w, mut s, 200.0, 390.0)
+    assert s.did == [totem.Change.Open(29)]
+}
+
+test "an empty list takes everything and does nothing" {
+    for tiles in [false, true] {
+        let s = many(0)
+        s.tiles = tiles
+        let w = open(s)
+        assert s.grid().in_view(s.rows, s.lines) == (0, 0)
+        focus(mut w, mut s)
+        for k in [ui.KeyIn.Up, .Down, .Left, .Right, .Home, .End, .PageUp, .PageDown, .Space, .Enter, .Escape] {
+            press(mut w, mut s, k)
+            key(mut w, mut s, k, ui.Mods { opt: true })
+        }
+        type_x(mut w, mut s, true)
+        send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 60.0 })
+        drag(mut w, mut s, (200.0, 100.0), (200.0, 390.0))
+        send(mut w, mut s, .Up { x: 200.0, y: 390.0 })
+        assert s.did.len() == 0 && s.rows.top == 0.0 && s.rows.at == 0
+    }
+}
+
+test "a line taller than the view can be reached and shows its top" {
+    for tiles in [false, true] {
+        let s = many(9)
+        s.tiles = tiles
+        s.height = if tiles { 60.0 } else { HEAD + 10.0 }
+        let w = open(s)
+        focus(mut w, mut s)
+        let tall = if tiles { s.grid().picture().h + 65.0 } else { ROW }
+        press(mut w, mut s, .Down)
+        assert s.rows.top == tall
+        press(mut w, mut s, .PageDown)
+        assert s.rows.top == tall * 2.0
+        press(mut w, mut s, .Up)
+        assert s.rows.top == tall
+    }
+}
+
+test "no room at all is no trouble" {
+    for tiles in [false, true] {
+        let s = many(9)
+        s.tiles = tiles
+        s.height = 0.0
+        let w = open(s)
+        press(mut w, mut s, .End)
+        assert w.node_count() > 0
+        assert totem.Tiles { width: 5.0, height: 5.0 }.picture().w >= 0.0
+    }
+}
+
+// Screen readers
+
+test "a screen reader gets a row's words, its state and its place" {
+    let s = many(50)
+    s.ticked = [2]
+    s.open = .Some(4)
+    let w = open(s)
+    assert says(w, 0) == "Tape 0, on, list item, 1 of 50"
+    assert says(w, 2) == "Tape 2, on, ticked, list item, checked, 3 of 50"
+    assert says(w, 3) == "Tape 3, off, list item, 4 of 50"
+    assert says(w, 4) == "Tape 4, on, list item, selected, 5 of 50"
+    s.lines = [.Head { name: "Side A", note: "1 on" }, .Item(0), .Head { name: "Side B", folded: true }]
+    let w = open(s)
+    assert says(w, 0) == "Side A, 1 on, list item, expanded, 1 of 3"
+    assert says(w, 2) == "Side B, folded, list item, 3 of 3"
+}
+
+test "a screen reader gets a tile's words, its state and its place" {
+    let s = many(50)
+    s.tiles = true
+    s.ticked = [4]
+    let w = open(s)
+    let tile = body().child("list").index(3).child("tiles").index(4).child("text")
+    assert w.a11y.speak(tile) == "Tape 4, on, ticked, 4 min, 5 of 50, text, checked"
+}
+
+test "the list says which line the keyboard is on" {
+    let s = many(50)
+    let w = open(s)
+    assert w.a11y.speak(body()) == "group, Tapes"
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    assert w.a11y.speak(body()) == "group, Tapes: Tape 1, off, 2 of 50"
+}
+
+test "a table's head says what its buttons do" {
+    let s = many(3)
+    s.all = true
+    let w = open(s)
+    let head = ui.key("root").child("list").child("head")
+    assert w.a11y.speak(head.child("press0").child("hit").child("action")) == "Select all, switch, checked"
+    assert w.a11y.speak(head.child("press2").child("hit").child("action")) == "Sort by NAME, button"
+}
+
+// Speed
+
+test "a row or tile is only asked for while it is in view" {
+    let s = many(10_000)
+    s.rows.top = 5000.0
+    let asked: u64 = 0
+    let v = ui.View.new<Msg>(1024, W, 500.0)
+    totem.table(mut v, "list", "Tapes", s.rows, s.lines, columns(), totem.Table { width: W, height: 400.0 }, { i => asked += 1; s.row(i) }) { e => .List(e) }
+    assert asked > 0 && asked <= 22
+}
+
+// Pictures
+
+/// Puts a picture in without a window, as `Pictures.put` does with one.
+fn put(mut p: totem.Pictures, of: u64) {
+    while p.is_full(of) { let _ = p.retire(of) }
+    p.hold(of, ui.ImageId { raw: of.to_u32() + 1 })
+}
+
+test "with more pictures than room, the one unseen for longest goes" {
+    let p = totem.Pictures { room: 3 }
+    for i in 0..3u64 { put(mut p, i) }
+    assert p.keep(0) && !p.keep(7)
+    put(mut p, 3)
+    assert !p.find(0).is_none() && p.find(1).is_none() && !p.find(2).is_none() && !p.find(3).is_none()
+    // Putting one in again replaces it, and pushes nobody out.
+    put(mut p, 2)
+    assert !p.find(0).is_none() && !p.find(3).is_none() && p.count() == 5
+    p.room = 1
+    put(mut p, 9)
+    assert p.find(0).is_none() && p.find(2).is_none() && p.find(3).is_none() && !p.find(9).is_none()
+}
+
+test "pictures reach the window, and make room when it has none left" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(64.0, 64.0, "Pictures", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
+        // No graphics here, so there is nothing to upload to.
+        if !sh.is_open() { return }
+        defer sh.close()
+        let window = sh.host_handle()
+        let red: Vec<u8> = [255, 0, 0, 255]
+        let p = totem.Pictures {}
+        p.put(window, 1, red, 1, 1)
+        assert !p.find(1).is_none() && p.count() == 1
+        // Too few bytes for its size, and no size at all.
+        p.put(window, 2, red, 4, 4)
+        p.put(window, 2, red, 0, 0)
+        assert p.find(2).is_none() && !p.keep(2) && p.count() == 1
+        // Someone else fills the window up.
+        while !sh.upload_image(red, 1, 1).is_none() {}
+        p.put(window, 3, red, 1, 1)
+        assert p.find(1).is_none() && !p.find(3).is_none()
+        p.drop(window, 3)
+        assert p.find(3).is_none()
+        let none = totem.Pictures { room: 0 }
+        none.put(window, 1, red, 1, 1)
+        assert none.find(1).is_none()
+    }
+}

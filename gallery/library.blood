@@ -1,0 +1,211 @@
+/// A shelf of made-up tapes, for trying the long lists on. Everything an app has to do for `table` and
+/// `tiles` is here: work the lines out, answer a `Change`, and upload the pictures in view.
+namespace totem.gallery
+
+const FIRST: [str; 12] = ["Slow", "Copper", "Night", "Paper", "Hollow", "Tin", "Salt", "Green", "Second", "Quiet", "Long", "Glass"]
+const LAST: [str; 11] = ["Tide", "Engine", "Garden", "Signal", "Harbour", "Weather", "Staircase", "Orchard", "Radio", "Meridian", "Ferry"]
+const MAKERS: [str; 7] = ["Ada Fen", "Bruno Kay", "Cleo Marsh", "Dov Lind", "Esme Roe", "Finn Oak", "Greta Hull"]
+const KINDS: [str; 5] = ["Drone", "Loop", "Field", "Drum", "Voice"]
+
+pub struct Tape { pub name: str, pub by: u64, pub kind: u64, pub seconds: u64, pub on: bool, pub lost: u64 }
+
+pub struct Library {
+    pub tapes: Vec<Tape>
+    /// The tapes in the order they were dragged into.
+    pub order: Vec<u64>
+    pub lines: Vec<totem.Line> = []
+    pub rows: totem.Rows = totem.Rows {}
+    pub ticked: Vec<bool>
+    pub folded: Vec<bool>
+    pub open: Option<u64> = .None
+    pub grouped: bool = false
+    pub grid: bool = false
+    pub sorted: Option<(u64, bool)> = .None
+    pub pictures: totem.Pictures = totem.Pictures {}
+}
+
+pub fn Library.of(n: u64) -> Library {
+    let tapes: Vec<Tape> = []
+    for i in 0..n {
+        let name = "${FIRST[i % 12]} ${LAST[i % 11]}"
+        // The two lists come round together after 132 names.
+        if i >= 132 { name.push(" ${i / 132 + 1}") }
+        tapes.push(Tape { name, by: i * 5 % 7, kind: i * i % 5, seconds: 62 + i * 97 % 540, on: i % 3 != 1, lost: if i % 6 == 3 { 1 + i % 9 } else { 0 } })
+    }
+    let l = Library { tapes, order: [i for i in 0..n], ticked: [false for _ in 0..n], folded: [false for _ in 0..5u64] }
+    l.sort()
+    l
+}
+
+/// Works the lines out again. This runs when something changes, never while drawing.
+pub fn Library.sort(mut l: Library) {
+    let order = l.order.clone()
+    if l.sorted is .Some((column, back)) {
+        let tapes = l.tapes.view_of()
+        order.sort_by { a, b =>
+            let (x, y) = if back { (b, a) } else { (a, b) }
+            match column {
+                4 => MAKERS[tapes[x].by].cmp(MAKERS[tapes[y].by])
+                5 => tapes[x].seconds.cmp(tapes[y].seconds)
+                _ => tapes[x].name.cmp(tapes[y].name)
+            }
+        }
+    }
+    let lines: Vec<totem.Line> = []
+    if l.grouped {
+        for k in 0..KINDS.len() {
+            let these = [i for i in order if l.tapes[i].kind == k]
+            if these.len() == 0 { continue }
+            let (on, ticked): (u64, u64) = (0, 0)
+            for i in these { if l.tapes[i].on { on += 1 }; if l.ticked[i] { ticked += 1 } }
+            lines.push(.Head { name: KINDS[k], note: "$on of ${these.len()} on", action: if on > 0 { "ALL OFF" } else { "ALL ON" }, ticked: ticked == these.len(), folded: l.folded[k] })
+            if !l.folded[k] { for i in these { lines.push(.Item(i)) } }
+        }
+    } else {
+        for i in order { lines.push(.Item(i)) }
+    }
+    l.lines = move lines
+}
+
+/// Whether tapes can be dragged: only while they stand in their own order.
+pub fn Library.is_loose(l: Library) -> bool { !l.grouped && l.sorted is .None }
+
+pub fn Library.ticks(l: Library) -> u64 {
+    let n: u64 = 0
+    for t in l.ticked { if t { n += 1 } }
+    n
+}
+
+/// The tapes a line stands for: its own, or the whole group under a head.
+fn Library.under(l: Library, line: u64) -> Vec<u64> {
+    match l.lines[line] {
+        .Item(i) => [i]
+        .Head { name, .. } => [i for i in l.order if KINDS[l.tapes[i].kind] == name]
+    }
+}
+
+pub fn Library.change(mut l: Library, c: totem.Change) {
+    match c {
+        .None => return
+        .Open(line) => { if l.lines[line] is .Item(i) { l.open = if l.open == .Some(i) { .None } else { .Some(i) } }; return }
+        .Tick { first, last } => {
+            // A line on its own flips. A range is ticked throughout.
+            let to = first != last
+            if !to { for i in l.under(first) { if !l.ticked[i] { to = true } } }
+            for line in first..=last { for i in l.under(line) { l.ticked[i] = to } }
+        }
+        .TickAll => { let to = l.ticks() < l.ticked.len(); for i in 0..l.ticked.len() { l.ticked[i] = to } }
+        .Flip(line) => { for i in l.under(line) { l.tapes[i].on = !l.tapes[i].on } }
+        .Act(line) => {
+            let these = l.under(line)
+            let any = false
+            for i in these { if l.tapes[i].on { any = true } }
+            for i in these { l.tapes[i].on = !any }
+        }
+        .Fold(line) => { if l.lines[line].clone() is .Head { name, .. } { for k in 0..KINDS.len() { if KINDS[k] == name { l.folded[k] = !l.folded[k] } } } }
+        // Forwards, backwards, and back to its own order.
+        .Sort(column) => l.sorted = if l.sorted == .Some((column, false)) { .Some((column, true)) } else if l.sorted == .Some((column, true)) { .None } else { .Some((column, false)) }
+        .Move { line, before } => {
+            let moved = l.order[line]
+            let order: Vec<u64> = []
+            for at in 0..=l.order.len() {
+                if at == before { order.push(moved) }
+                if at < l.order.len() && at != line { order.push(l.order[at]) }
+            }
+            l.order = move order
+        }
+    }
+    l.sort()
+}
+
+fn columns() -> Vec<totem.Column> {
+    [
+        totem.Column { name: totem.TICKS, width: 9.0 }, totem.Column { name: "#", width: 40.0, right: true }
+        totem.Column { name: totem.LAMPS, width: 9.0 }, totem.Column { name: "TAPE", sorts: true }
+        totem.Column { name: "MADE BY", width: 104.0, sorts: true }, totem.Column { name: "LENGTH", width: 72.0, right: true, sorts: true }
+        totem.Column { name: "LOST", width: 48.0, right: true }
+    ]
+}
+
+fn length(t: Tape) -> str { totem.Format.Clock.text(t.seconds.to_f64()) }
+
+fn Library.row(l: Library, i: u64) -> totem.Row {
+    totem.Row {
+        cells: [
+            .Tick, .Text { text: "${i + 1}", tone: .Muted }, .Lamp(l.tapes[i].on), .Text { text: l.tapes[i].name.clone() }
+            .Text { text: MAKERS[l.tapes[i].by], tone: .Muted }, .Text { text: length(l.tapes[i]) }
+            if l.tapes[i].lost > 0 { .Text { text: "${l.tapes[i].lost}", tone: .Amber } } else { .Blank }
+        ]
+        open: l.open == .Some(i), ticked: l.ticked[i], dimmed: !l.tapes[i].on
+    }
+}
+
+fn Library.tile(l: Library, i: u64) -> totem.Tile {
+    let lost = l.tapes[i].lost
+    totem.Tile {
+        title: l.tapes[i].name.clone(), picture: l.pictures.find(i), lead: if l.is_loose() { "${i + 1}" } else { "" }, note: MAKERS[l.tapes[i].by]
+        flag: if lost > 0 { "$lost lost" } else { length(l.tapes[i]) }, flag_tone: if lost > 0 { .Amber } else { .Muted }
+        lamp: .Some(l.tapes[i].on), open: l.open == .Some(i), ticked: l.ticked[i]
+    }
+}
+
+fn Library.grid_of(l: Library, w: f32, h: f32) -> totem.Tiles { totem.Tiles { width: w, height: h, drags: l.is_loose() } }
+
+/// The shelf as a table or as tiles, `w` by `h` points large.
+pub fn shelf<Msg>(mut v: ui.View<Msg>, key: str, l: Library, w: f32, h: f32, on: |totem.RowsEdit| -> Msg) {
+    if l.grid {
+        totem.tiles(mut v, key, "Tapes", l.rows, l.lines, l.grid_of(w, h), { i => l.tile(i) }, on)
+    } else {
+        let opts = totem.Table { width: w, height: h, sorted: l.sorted, drags: l.is_loose(), all: l.ticks() == l.tapes.len() }
+        totem.table(mut v, key, "Tapes", l.rows, l.lines, columns(), opts, { i => l.row(i) }, on)
+    }
+}
+
+/// Uploads the pictures that are in view and not there yet. `scale` is how many pixels the display
+/// has to a point.
+pub fn Library.fetch(mut l: Library, window: u64, w: f32, h: f32, scale: f32) needs { ui.WindowHost } {
+    if !l.grid { return }
+    let grid = l.grid_of(w, h)
+    let size = grid.picture()
+    let (pw, ph) = ((size.w * scale).to_u64(), (size.h * scale).to_u64())
+    let (first, end) = grid.in_view(l.rows, l.lines)
+    for line in first..end {
+        if l.lines[line] is .Item(i) && !l.pictures.keep(i) { l.pictures.put(window, i, sleeve(i, pw, ph), pw, ph) }
+    }
+}
+
+/// Draws the sleeve of tape `i`: a shape in one of the kit's inks on a dark ground, in fat pixels.
+pub fn sleeve(i: u64, w: u64, h: u64) -> Vec<u8> {
+    let inks: [[u8; 3]; 5] = [[122, 168, 255], [62, 224, 168], [255, 92, 92], [240, 140, 204], [230, 180, 80]]
+    let ink = inks[i * 3 % 5]
+    let fat = std.num.max<u64>(w / 64, 1)
+    let (cw, ch) = ((w / fat).to_f64(), (h / fat).to_f64())
+    let turn = (i % 13).to_f64() / 13.0
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for py in 0..h {
+        for px in 0..w {
+            let (cx, cy) = (px / fat, py / fat)
+            let x = (cx.to_f64() + 0.5 - cw / 2.0) / ch
+            let y = (cy.to_f64() + 0.5) / ch - 0.5
+            let far = std.f64.sqrt(x * x + y * y)
+            let shade = match i % 6 {
+                // A sun going down.
+                0 => if far < 0.34 && (y < 0.0 || cy % 4 < 2) { 1.0 } else { 0.0 }
+                // Waves.
+                1 => if std.f64.abs(std.f64.sin((x + turn) * 9.0) * 0.12 + std.f64.floor(y * 6.0) / 6.0 + 0.08 - y) < 0.03 { 1.0 } else { 0.0 }
+                // Rings.
+                2 => if (far * 14.0 + turn).to_u64() % 2 == 0 && far < 0.45 { 1.0 } else { 0.0 }
+                // Bars, like a level meter.
+                3 => if cx % 5 < 3 && 0.5 - y < 0.2 + 0.6 * std.f64.abs(std.f64.sin((cx / 5).to_f64() * (0.7 + turn))) { 1.0 } else { 0.0 }
+                // A diamond.
+                4 => if std.f64.abs(x) + std.f64.abs(y) < 0.4 && std.f64.abs(x) + std.f64.abs(y) > 0.2 * turn + 0.1 { 1.0 } else { 0.0 }
+                // A hill under a dithered sky.
+                _ => if y > 0.12 * std.f64.sin(x * 4.0 + turn * 6.0) + 0.1 { 1.0 } else if (cx + cy) % 2 == 0 && cy % 3 == 0 { 0.4 } else { 0.0 }
+            }
+            let ground: [u8; 3] = [24, 24, 32]
+            for k in 0..3u64 { out.push((ground[k].to_f64() + (ink[k].to_f64() - ground[k].to_f64()) * shade).to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}

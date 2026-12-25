@@ -2,7 +2,7 @@ namespace totem.gallery.gallery_tests
 
 test "a page with every component stays inside the renderer's limits" {
     let s = totem.gallery.State.demo()
-    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2200.0)
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2800.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
     assert w.node_count() > 300
@@ -13,7 +13,7 @@ test "a page with every component stays inside the renderer's limits" {
 
 test "every dither sits on whole points" {
     let s = totem.gallery.State.demo()
-    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2200.0)
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2800.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
     // `ui` snaps rectangles to pixels but not strokes, so a half point smears them at 1x.
@@ -22,4 +22,40 @@ test "every dither sits on whole points" {
         let at = w.slab.shown.presented[c.node.to_u64()]
         assert at.x == std.f32.floor(at.x) && at.y == std.f32.floor(at.y)
     }
+}
+
+test "the shelf answers what the lists report" {
+    let l = totem.gallery.Library.of(20)
+    l.change(.Move { line: 0, before: 3 })
+    assert l.lines[0] == .Item(1) && l.lines[2] == .Item(0) && l.lines[3] == .Item(3)
+    l.change(.Move { line: 19, before: 0 })
+    assert l.lines[0] == .Item(19) && l.lines.len() == 20
+    l.change(.Tick { first: 2, last: 4 })
+    assert l.ticks() == 3
+    // One line on its own flips, and the head's box fills up before it empties.
+    l.change(.Tick { first: 2, last: 2 })
+    l.change(.TickAll)
+    assert l.ticks() == 20
+    l.change(.TickAll)
+    assert l.ticks() == 0
+    // A third press on a column goes back to the tapes' own order.
+    l.change(.Sort(3))
+    assert !l.is_loose() && l.lines[0] != .Item(19)
+    l.change(.Sort(3))
+    l.change(.Sort(3))
+    assert l.is_loose() && l.lines[0] == .Item(19)
+}
+
+test "a group folds, ticks and switches as one" {
+    let l = totem.gallery.Library.of(20)
+    l.grouped = true
+    l.sort()
+    let all = l.lines.len()
+    let under = l.under(0)
+    l.change(.Tick { first: 0, last: 0 })
+    assert l.ticks() == under.len()
+    l.change(.Act(0))
+    for i in under { assert !l.tapes[i].on }
+    l.change(.Fold(0))
+    assert l.lines.len() == all - under.len()
 }

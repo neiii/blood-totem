@@ -1,4 +1,4 @@
-/// `blood run totem.gallery.main`: every Signal and Readout on one page.
+/// `blood run totem.gallery.main`: every Signal, Readout and long list on one page.
 namespace totem.gallery
 
 @derive(Eq)
@@ -17,6 +17,9 @@ pub enum Msg {
     Strike(totem.Strike)
     Deck(totem.Command)
     Say(totem.Draft)
+    Shelf(totem.RowsEdit)
+    Look(u64)
+    Group
     Tick
 }
 
@@ -40,6 +43,7 @@ pub struct State {
     pub angle: f64 = 45.0
     pub trail: Vec<totem.Point> = []
     pub samples: Vec<f64> = []
+    pub library: Library = Library.of(1_000)
 }
 
 pub fn State.demo() -> State {
@@ -63,8 +67,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
         ]
         totem.header(mut v, "title", "TOTEM", totem.Header {
-            keys: move top, status: "13 SIGNALS / 31 READOUTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
+            keys: move top, status: "13 SIGNALS / 31 READOUTS / 2 LISTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
         })
+        lists(s, mut v)
         signals(s, mut v)
         readouts(s, mut v)
     }
@@ -80,6 +85,21 @@ fn cell(mut v: ui.View<Msg>, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) 
 
 fn row(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { w: .Hug, gap: 28.0 }) { mut v => body(mut v) }
+}
+
+/// Size of the long list on the page.
+const SHELF_W: f32 = 1060.0
+const SHELF_H: f32 = 420.0
+
+fn lists(s: State, mut v: ui.View<Msg>) {
+    row(mut v, "lists-1") { mut v =>
+        totem.selector(mut v, "look", "LOOK", [totem.Choice { name: "TABLE" }, totem.Choice { name: "TILES" }], if s.library.grid { 1 } else { 0 }, totem.Selector {}) { i => .Look(i) }
+        totem.switch(mut v, "group", "GROUPS", s.library.grouped, totem.Switch { label: true, state: true }, .Group)
+        totem.counter(mut v, "ticks", s.library.ticks().to_f64(), s.library.tapes.len().to_f64(), totem.Counter {})
+    }
+    cell(mut v, if s.library.grid { "TILES" } else { "TABLE" }, SHELF_W) { mut v =>
+        shelf(mut v, "shelf", s.library, SHELF_W, SHELF_H) { e => .Shelf(e) }
+    }
 }
 
 fn signals(s: State, mut v: ui.View<Msg>) {
@@ -336,6 +356,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.editing = d.focused
             if d.submitted { s.sent = std.mem.take(mut s.message) } else { s.message = d.text.clone() }
         }
+        .Shelf(e) => {
+            s.library.change(s.library.rows.apply(e))
+            s.library.rows.follow(mut cmds) { e => .Shelf(e) }
+        }
+        .Look(i) => s.library.grid = i == 1
+        .Group => { s.library.grouped = !s.library.grouped; s.library.sort() }
         .Tick => {
             if s.playback == .Playing {
                 s.angle = totem.sweep(s.angle, totem.FPS)
@@ -348,8 +374,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     move cmds
 }
 
+/// `totem.run`, written out, because pictures need the window: whatever a message brought into view is
+/// uploaded before the next frame is drawn.
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        totem.run("TOTEM", 1120.0, 900.0, "assets/fonts/DepartureMono-Regular.otf", State.demo(), draw, on)
+        let sh = ui.Window.open(1120.0, 900.0, "TOTEM", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        let _ = totem.install_font(mut sh, "assets/fonts/DepartureMono-Regular.otf")
+        let window = sh.host_handle()
+        let scale = sh.pixel_size().w.to_f32() / 1120.0
+        let s = State.demo()
+        let scene = ui.Scene.new<Msg>(1120.0, 900.0)
+        sh.run_with(mut scene, mut s, 16, draw) { mut s, move msg, move cmds =>
+            let next = on(mut s, move msg, move cmds)
+            s.library.fetch(window, SHELF_W, SHELF_H, scale)
+            move next
+        }
+        0
     }
 }

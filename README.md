@@ -1,6 +1,6 @@
 # TOTEMui for Blood
 
-Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Signals (inputs) and 31 Readouts (outputs), drawn with Blood's own `ui` package.
+Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Signals (inputs), 31 Readouts (outputs) and 2 long lists, drawn with Blood's own `ui` package.
 
 **[TOTEMui](https://github.com/iltimasd/totemui) is the work of Iltimas Doha**, who created the concept, design and components for Svelte 5. This is an unofficial community port.
 
@@ -10,7 +10,7 @@ Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Sign
 
 ## Quickstart
 
-You need Blood 0.0.21 and Clang 16 or later. On Linux, read [the note below](#linux) first.
+You need Blood 0.0.22 and Clang 16 or later. On Linux, read [the note below](#linux) first.
 
 Add both packages to your `package.blood`:
 
@@ -86,7 +86,7 @@ Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](
 
 ## Components
 
-![All 44 components on one sheet, grouped into signals, level and state, time, plots and text](assets/gallery.png)
+![All 46 components on one sheet, grouped into lists, signals, level and state, time, plots and text](assets/gallery.png)
 
 `blood show totem.Fader` prints a component's options, and `blood map 'totem.*' --sig` lists the whole API.
 
@@ -117,6 +117,39 @@ Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](
 | Plots | `grid` `movement_trail` `scope` `idea_wheel` |
 | Text | `label` `value` `chip` `status` `callout` `data_tag` `frequency_tag` `wheel_slot` `header` `panel` `controls` `chat_output` |
 
+### Lists · 2
+
+| List | Shows |
+| --- | --- |
+| `table` | Rows with sortable columns, tick boxes and lamps |
+| `tiles` | Pictures in a grid that fits its width |
+
+Both take the same `Line`s and share one `Rows` in your state, so you can switch between them without losing your place. They only ask for the rows in view and stay quick with thousands:
+
+```blood
+totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { width: 600.0, height: 400.0, drags: true }, { i => s.row(i) }) { e => .List(e) }
+```
+
+```blood
+.List(e) => {
+    s.change(s.rows.apply(e))
+    s.rows.follow(mut cmds) { e => .List(e) }
+}
+```
+
+`apply` returns what is left for you to do: open a line, tick some, move one. `follow` keeps the list scrolling while a dragged row rests at its edge. Lines can also be the heads of groups that fold.
+
+| Input | Does |
+| --- | --- |
+| Arrows, Page Up and Down, Home, End | Move |
+| Enter | Open a line, or fold a group |
+| Space | Press its lamp |
+| X, or the box | Tick it. With Shift, tick everything since the last one |
+| Drag, or Alt with an arrow | Move the line, if `drags` is on |
+| Escape | Call off a drag |
+
+`Pictures` uploads the pictures for `tiles` and drops the ones unseen for longest. Cut each one to `Tiles.picture` times the display's scale. [`gallery/library.blood`](gallery/library.blood) has all of it in use.
+
 To draw instruments of your own in the same style, start with `surface`, `px`, `ink`, `sprite` and `mark`.
 
 ## Coming from Svelte
@@ -134,21 +167,25 @@ Trigger pads don't report pressure, because `ui` doesn't deliver it.
 
 ## Linux
 
-With Blood 0.0.21, apps that use `ui` can fail to build on Linux with `GNU-style inline assembly is disabled`. The problem is in `ui`, not in this package. Opening a window also needs `wgpu-native` v29, which that version only accepts when `ui` is a workspace member, such as inside a checkout of the Blood repository.
+Nobody has tried Blood 0.0.22 on Linux yet. With 0.0.21, apps that use `ui` can fail to build on Linux with `GNU-style inline assembly is disabled`. The problem is in `ui`, not in this package. Opening a window also needs `wgpu-native` v29, which that version only accepts when `ui` is a workspace member, such as inside a checkout of the Blood repository.
 
 ## Development
 
 ```sh
 blood check
 blood test
+blood run --release totem.gallery.speed.main
 ```
 
-Two files are generated. Edit the scripts, not the output:
+The last one times the long lists with 10,000 lines, without opening a window. It fails if preparing a frame takes 1 ms or more at the median.
+
+Three files are generated. Edit the scripts, not the output:
 
 | Output | Script |
 | --- | --- |
 | `art.blood`, from the original's SVGs | [`tools/art.py`](tools/art.py) |
-| `DepartureMono-Tracked.otf`, for text fields | [`tools/tracked.py`](tools/tracked.py) |
+| `DepartureMono-Tracked.otf`, for text fields and lists | [`tools/tracked.py`](tools/tracked.py) |
+| `assets/gallery.png` | `blood run totem.gallery.sheet.main`, from [`gallery/sheet.blood`](gallery/sheet.blood) |
 
 ## Credits and license
 

@@ -1,0 +1,226 @@
+/// A grid of pictures over the same lines as `table`.
+namespace totem
+
+@derive(Eq, Show)
+pub struct Tile {
+    pub title: str
+    /// Cut to `Tiles.picture` and uploaded once. See `Pictures`.
+    pub picture: ui.ImageId = ui.ImageId.none()
+    /// A number in front of the title.
+    pub lead: str = ""
+    pub note: str = ""
+    /// A few words at the bottom right.
+    pub flag: str = ""
+    pub flag_tone: Tone = .Green
+    /// Shows a lamp that can be pressed.
+    pub lamp: Option<bool> = .None
+    pub open: bool = false
+    pub ticked: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tiles {
+    pub width: f32
+    pub height: f32
+    /// The narrowest a tile may get. As many as fit share the width.
+    pub size: f32 = 176.0
+    /// Tiles can be moved, by dragging or with Alt and an arrow.
+    pub drags: bool = false
+}
+
+const MARGIN: f32 = 12.0
+const GUTTER: f32 = 9.0
+/// Room under a tile's picture: two lines of title, a line of notes, and air.
+const CAPTION: f32 = 55.0
+/// The corner that ticks a tile, and the box in it.
+const CORNER: f32 = 26.0
+const TICK: f32 = 13.0
+
+@budget(max_heap_allocs: 0)
+priv fn Tiles.across(t: Tiles) -> u64 {
+    let room = t.width - BAR - 2.0 * MARGIN + GUTTER
+    std.num.max<f32>(std.f32.floor(room / (std.num.max<f32>(t.size, 60.0) + GUTTER)), 1.0).to_u64()
+}
+
+/// Size of a tile's picture in points. Cut pictures to exactly this times the display's scale: `ui`
+/// makes no smaller copies of them, so any other size looks rough.
+@budget(max_heap_allocs: 0)
+pub fn Tiles.picture(t: Tiles) -> ui.Size {
+    let n = t.across().to_f32()
+    let w = std.num.max<f32>(std.f32.floor((t.width - BAR - 2.0 * MARGIN - GUTTER * (n - 1.0)) / n) - 2.0, 0.0)
+    ui.Size { w, h: std.f32.round(w * 9.0 / 16.0) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Tiles.layout(t: Tiles) -> Layout {
+    let p = t.picture()
+    Layout { across: t.across(), head: GROUP + 2.0, item: p.h + CAPTION + 1.0 + GUTTER, left: MARGIN, step: p.w + 2.0 + GUTTER }
+}
+
+/// The lines in view, first and one past the last: the ones whose pictures are worth having.
+pub fn Tiles.in_view(t: Tiles, rows: Rows, lines: [Line]) -> (u64, u64) {
+    let now = seen(lines, t.layout(), rows, t.height)
+    let n = now.strips.len()
+    if n == 0 { (0, 0) } else { (now.strips[0].first, now.strips[n - 1].end) }
+}
+
+/// Pictures in a grid. `tile` is only asked for the items in view.
+///
+/// ```blood
+/// totem.tiles(mut v, "tapes", "Tapes", s.rows, s.lines, totem.Tiles { width: 600.0, height: 400.0 }, { i => s.tile(i) }) { e => .List(e) }
+/// ```
+pub fn tiles<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, rows: Rows, lines: [Line], opts: Tiles,
+    tile: |u64| -> Tile, on: |RowsEdit| -> Msg,
+) {
+    let (width, height) = (std.f32.floor(opts.width), std.num.max<f32>(opts.height, 0.0))
+    let shape = opts.layout()
+    let now = seen(lines, shape, rows, height)
+    let pic = opts.picture()
+    let (tw, th) = (pic.w + 2.0, pic.h + CAPTION + 1.0)
+    let w = std.num.max<f32>(width - BAR, 0.0)
+    let at = rows.marked(lines.len())
+    // Asked for once each, in the order they are drawn.
+    let shown: Vec<Tile> = []
+    for s in now.strips { for i in s.first..s.end { if lines[i] is .Item(n) { shown.push(tile(n)) } } }
+    let spoken: str = ""
+    let group = v.open_stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) })
+    clipped(mut v, "body", width, height) { mut v =>
+        surface(mut v, "tiles", width, height) { mut v =>
+            let k: u64 = 0
+            for s in now.strips {
+                let y = s.y - now.top
+                if s.head { head_art(mut v, y, w, lines[s.first], rows.lights(s.first)); continue }
+                for i in s.first..s.end {
+                    tile_art(mut v, MARGIN + (i - s.first).to_f32() * shape.step, y + GUTTER, pic, shown[k], rows.lights(i))
+                    k += 1
+                }
+            }
+        }
+        v.decorative()
+        v.list("list", ui.Box { w: .Fixed(w), h: .Fixed(height) }, now.list()) { mut v =>
+            let k: u64 = 0
+            for s in now.strips {
+                v.stack_ix(s.first, ui.Box { w: .Fixed(w), h: .Fixed(s.h) }) { mut v =>
+                    if s.head {
+                        let (words, flags) = head_words(lines[s.first])
+                        tell(mut v, "text", words, w, GROUP, flags)
+                        if at == .Some(s.first) { spoken = move words }
+                    } else {
+                        v.row("tiles", ui.Box { w: .Hug, gap: GUTTER, pad: ui.Insets { left: MARGIN, top: GUTTER, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            for i in s.first..s.end {
+                                let t = shown.get_view(k)
+                                k += 1
+                                let .Some(t) = t else { continue }
+                                let words = tile_words(t)
+                                if at == .Some(i) { spoken = words.clone() }
+                                v.stack_ix(i, ui.Box { w: .Fixed(tw), h: .Fixed(th), pad: ui.Insets.all(1.0) }) { mut v =>
+                                    if !t.picture.is_none() { v.image("picture", pic, t.picture); v.decorative() }
+                                    tell(mut v, "text", "$words, ${i + 1} of ${lines.len()}", pic.w, th - 2.0, (if t.open { ui.SELECTED } else { 0 }) | (if t.ticked { ui.CHECKED } else { 0 }))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Whatever lies on top of the pictures.
+        surface(mut v, "over", width, height) { mut v =>
+            let k: u64 = 0
+            for s in now.strips {
+                let y = s.y - now.top
+                if s.head { if at == .Some(s.first) { px(mut v, 0.0, y, 2.0, GROUP, .Blue) }; continue }
+                for i in s.first..s.end {
+                    let x = MARGIN + (i - s.first).to_f32() * shape.step
+                    if shown[k].ticked || rows.lights(i) { corner_box(mut v, x + 6.0, y + GUTTER + 6.0, shown[k].ticked) }
+                    if at == .Some(i) { outline(mut v, x, y + GUTTER, tw, th, .Blue) }
+                    k += 1
+                }
+            }
+            if rows.landing(now, shape) is .Some(place) {
+                if place.column is .Some(c) {
+                    px(mut v, MARGIN + c.to_f32() * shape.step - 5.0, place.strip.y - now.top + GUTTER, 2.0, th, .Blue)
+                } else { landing_bar(mut v, now, place, w) }
+            }
+            scroll_bar(mut v, width - 7.0, now)
+        }
+        v.decorative()
+    }
+    v.on_input { move ev =>
+        let under: Option<(u64, Zone)> = if now.at(ev.y) is .Some(s) {
+            if lines[s.first] is .Head { action, .. } { .Some((s.first, head_zone(action, w, ev.x))) } else { tile_under(s, shape, pic, ev.x, ev.y - (s.y - now.top)) }
+        } else { .None }
+        // Where a tile has no lamp, that corner is like the rest of it.
+        if ev.kind is .Down { .. } && under is .Some(u) && u.1 == .Lamp && lines[u.0] is .Item(n) && tile(n).lamp is .None { under = .Some((u.0, .Body)) }
+        let reply = rows_input(rows, lines, shape, now, opts.drags, under, ev)
+        if reply is .Send(e) { return .Send(on(e)) }
+        if reply is .Take { .Take } else { .Pass }
+    }
+    v.describe(0, list_words(label, spoken, at, lines.len()))
+    v.end(move group)
+}
+
+/// The tile at `x`, `y` of a strip, and what part of it. The gaps between tiles belong to nobody.
+@budget(max_heap_allocs: 0)
+priv fn tile_under(s: Strip, shape: Layout, pic: ui.Size, x: f32, y: f32) -> Option<(u64, Zone)> {
+    if x < shape.left || y < GUTTER { return .None }
+    let nth = std.f32.floor((x - shape.left) / shape.step)
+    let i = s.first + nth.to_u64()
+    let dx = x - shape.left - nth * shape.step
+    let dy = y - GUTTER
+    if i >= s.end || dx >= pic.w + 2.0 { return .None }
+    if dx < CORNER && dy < CORNER { return .Some((i, .Tick)) }
+    if dx > pic.w - 20.0 && dy > pic.h && dy < pic.h + 24.0 { return .Some((i, .Lamp)) }
+    .Some((i, .Body))
+}
+
+/// The box in a tile's corner, on a ground of its own so it shows on any picture.
+priv fn corner_box<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool) {
+    px(mut v, x, y, TICK, TICK, if on { .Paper } else { .Ink })
+    if !on { outline(mut v, x, y, TICK, TICK, .Muted) }
+}
+
+/// Everything of a tile but its picture.
+priv fn tile_art<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, pic: ui.Size, t: Tile, over: bool) {
+    let (w, h) = (pic.w + 2.0, pic.h + CAPTION + 1.0)
+    px(mut v, x, y, w, h, if t.ticked { .Lift } else { .Panel })
+    if t.picture.is_none() { px(mut v, x + 1.0, y + 1.0, pic.w, pic.h, .Lift) }
+    let border = if t.open || t.ticked || over { Tone.Paper.color() } else if t.lamp == .Some(true) { Tone.Green.on_ground(0.5) } else { Tone.Line.color() }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: border })
+
+    let off = t.lamp == .Some(false)
+    let (left, right, top) = (x + 8.0, x + w - 8.0, y + pic.h + 7.0)
+    let lead: f32 = if t.lead.len() > 0 { width_of(t.lead) + 6.0 } else { 0.0 }
+    say(mut v, left, top, width_of(t.lead), t.lead, .Blue)
+    let room = right - left - lead - (if t.lamp is .Some(_) { BOX + 6.0 } else { 0.0 })
+    let (first, second) = two_lines(t.title, (std.num.max<f32>(room, 0.0) / CELL).to_u64())
+    say(mut v, left + lead, top, room, first, if off { .Muted } else { .Paper })
+    say(mut v, left + lead, top + LINE, room, second, if off { .Muted } else { .Paper })
+    if t.lamp is .Some(on) { cube(mut v, right - BOX, top + 2.0, on, .Green, .Muted) }
+    let flag = width_of(t.flag)
+    say(mut v, left, top + 30.0, right - left - (if flag > 0.0 { flag + 6.0 } else { 0.0 }), t.note, .Muted)
+    say(mut v, right - flag, top + 30.0, flag, t.flag, if off { .Muted } else { t.flag_tone })
+}
+
+priv fn tile_words(t: Tile) -> str {
+    let words = t.title.clone()
+    if t.lamp is .Some(on) { and_say(mut words, if on { "on" } else { "off" }) }
+    if t.ticked { and_say(mut words, "ticked") }
+    and_say(mut words, t.note)
+    and_say(mut words, t.flag)
+    words
+}
+
+/// Breaks a title at a space. A second line that is still too long gets shortened when it is drawn.
+fn two_lines(text: str, cols: u64) -> (str, str) {
+    if std.text.str_width(text) <= cols { return (text.clone(), "") }
+    let first: str = ""
+    let rest: str = ""
+    for word in text.split(" ") {
+        if rest.len() > 0 { rest.push(" "); rest.push(word) }
+        else if first.len() == 0 { first = word.clone() }
+        else if std.text.str_width(first) + 1 + std.text.str_width(word) <= cols { first.push(" "); first.push(word) }
+        else { rest = word.clone() }
+    }
+    (move first, move rest)
+}
