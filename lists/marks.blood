@@ -1,0 +1,107 @@
+/// What `table` and `tiles` both draw: text in one piece, boxes, lamps, group heads, the scroll bar.
+///
+/// Everything in view is painted on one surface, and a second layer of clear text says it to screen
+/// readers. That is two nodes for a table's row, however many columns it has.
+namespace totem
+
+/// Side of a tick box and of a lamp.
+const BOX: f32 = 9.0
+/// Air at both ends of a line, and between two columns.
+const EDGE: f32 = 8.0
+const SPACE: f32 = 8.0
+/// Room for the scroll bar.
+const BAR: f32 = 9.0
+/// Height of a group's head.
+const GROUP: f32 = 23.0
+
+/// One line of 11-point text as a single mark, in the copy of the font that has the tracking built
+/// in. `ink` spends a mark on every character, which a long table can't afford. Give it whole points,
+/// and the letters are sharp on any display.
+fn say<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, tone: Tone, right: bool = false) {
+    if !(w >= CELL) || text.len() == 0 { return }
+    let short = fit(text, (w / CELL).to_u64())
+    // Every letter has a point of air after it. At the right end it hangs over.
+    let at = if right { x + w - width_of(short) + 1.0 } else { x }
+    let _ = v.paint_text(short, ui.PaintText { at: ui.Rect.new(at, y - LEAN, w + CELL, LINE), color: tone.color(), font: ui.Font.sized(11.0, FIELD_FACE) })
+}
+
+/// Clear text over a line, for screen readers.
+fn tell<Msg>(mut v: ui.View<Msg>, key: str, words: str, w: f32, h: f32, flags: u8) {
+    let clear = v.style(ui.Style { color: .Some(ui.Color.clear()), font: font(11.0), skip_text_measure: true })
+    v.text_box(key, words, .Fixed(w), .Fixed(h), clear)
+    if flags != 0 { v.describe(flags, "") }
+}
+
+/// Adds to a sentence, with a comma where one is needed.
+fn and_say(mut words: str, more: str) {
+    if more.len() == 0 { return }
+    if words.len() > 0 { words.push(", ") }
+    words.push(more)
+}
+
+/// A tick box or a lamp: solid when it is on, an outline when it isn't.
+fn cube<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, lit: Tone, unlit: Tone) {
+    if on { px(mut v, x, y, BOX, BOX, lit) } else { outline(mut v, x, y, BOX, BOX, unlit) }
+}
+
+/// The rail at the right edge. It is only there when there is more to see.
+fn scroll_bar<Msg>(mut v: ui.View<Msg>, x: f32, now: Seen) {
+    if now.whole <= now.height || !(now.height > 0.0) { return }
+    let long = std.num.min<f32>(std.num.max<f32>(std.f32.round(now.height * now.height / now.whole), 16.0), now.height)
+    let y = std.f32.round((now.height - long) * now.scroll / (now.whole - now.height))
+    px(mut v, x + 2.0, 0.0, 1.0, now.height, .Line)
+    px(mut v, x, y, 5.0, long, .Muted)
+}
+
+/// The bar across the list where a dragged line would land between two strips.
+fn landing_bar<Msg>(mut v: ui.View<Msg>, now: Seen, place: Landing, w: f32) {
+    let s = place.strip
+    let y = s.y - now.top + (if place.before == s.first { 0.0 } else { s.h }) - 1.0
+    px(mut v, 0.0, std.num.clamp<f32>(y, 0.0, std.num.max<f32>(now.height - 2.0, 0.0)), w, 2.0, .Blue)
+}
+
+/// Left end of the button on a group's head.
+@budget(max_heap_allocs: 0)
+priv fn action_at(action: str, w: f32) -> f32 { w - EDGE - width_of(action) - 32.0 }
+
+/// What part of a group's head is at `x`.
+@budget(max_heap_allocs: 0)
+fn head_zone(action: str, w: f32, x: f32) -> Zone {
+    if x < EDGE + BOX + SPACE / 2.0 { return .Tick }
+    if action.len() > 0 && x >= action_at(action, w) - SPACE / 2.0 { .Act } else { .Fold }
+}
+
+/// A group's head, `y` points down the open surface.
+fn head_art<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, head: Line, over: bool) {
+    let .Head { name, note, action, ticked, folded } = head else { return }
+    px(mut v, 0.0, y, w, GROUP, .Panel)
+    px(mut v, 0.0, y, w, 1.0, .Line)
+    cube(mut v, EDGE, y + 7.0, ticked, .Paper, if over { .Muted } else { .Line })
+    say(mut v, EDGE + 17.0, y + 5.0, CELL, if folded { "+" } else { "-" }, .Blue)
+    let right = w - EDGE
+    if action.len() > 0 {
+        let x = action_at(action, w)
+        say(mut v, x, y + 5.0, CELL, "[", .Pink)
+        say(mut v, x + 16.0, y + 5.0, width_of(action), action, if over { .Pink } else { .Paper })
+        say(mut v, right - CELL, y + 5.0, CELL, "]", .Pink)
+        right = x - SPACE
+    }
+    say(mut v, right - width_of(note), y + 5.0, width_of(note), note, .Muted)
+    let x = EDGE + 33.0
+    say(mut v, x, y + 5.0, right - width_of(note) - SPACE - x, name, .Paper)
+}
+
+/// A group's head in words, and what else a screen reader should know about it.
+fn head_words(head: Line) -> (str, u8) {
+    let .Head { name, note, ticked, folded, .. } = head else { return ("", 0) }
+    let words = name.clone()
+    and_say(mut words, note)
+    if folded { and_say(mut words, "folded") }
+    if ticked { and_say(mut words, "ticked") }
+    (words, (if folded { 0 } else { ui.EXPANDED }) | (if ticked { ui.CHECKED } else { 0 }))
+}
+
+/// What the list as a whole says: its name, and the line the keyboard is on if that is in view.
+fn list_words(label: str, line: str, at: Option<u64>, count: u64) -> str {
+    if line.len() > 0 && at is .Some(i) { "$label: $line, ${i + 1} of $count" } else { label.clone() }
+}

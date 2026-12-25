@@ -1,0 +1,108 @@
+/// Uploaded pictures, where the ones unseen for longest make room for new ones.
+namespace totem
+
+/// Pictures by a number of your own. `ui` holds 256 in a window and returns none after that, so
+/// don't upload more than you need. Between two frames:
+///
+/// ```blood
+/// let (first, end) = grid.in_view(s.rows, s.lines)
+/// for line in first..end {
+///     if s.lines[line] is .Item(i) && !s.pictures.keep(i) { s.pictures.put(window, i, cut(i, w, h), w, h) }
+/// }
+/// ```
+pub struct Pictures {
+    held: Vec<Upload> = []
+    clock: u64 = 0
+    uploads: u64 = 0
+    /// How many to hold. It has to be more than are in view at once, and the rest of the 256 stays
+    /// free for the app's own.
+    pub room: u64 = 200
+}
+
+/// `used` is the clock when the picture was last in view.
+@derive(Copy)
+struct Upload { of: u64, image: ui.ImageId, used: u64 }
+
+/// The picture uploaded for `of`, or none yet.
+@budget(max_heap_allocs: 0)
+pub fn Pictures.find(p: Pictures, of: u64) -> ui.ImageId {
+    for u in p.held { if u.of == of { return u.image } }
+    ui.ImageId.none()
+}
+
+/// Marks a picture as in view, so it stays. Returns false if it has yet to be uploaded.
+@budget(max_heap_allocs: 0)
+pub fn Pictures.keep(mut p: Pictures, of: u64) -> bool {
+    p.clock += 1
+    for i in 0..p.held.len() { if p.held[i].of == of { p.held[i].used = p.clock; return true } }
+    false
+}
+
+/// Uploads `w` by `h` RGBA pixels as the picture of `of`, or replaces the one it has. `window` is
+/// `ui.Window.host_handle`. A picture with too few pixels, or one the window refuses, isn't kept.
+pub fn Pictures.put(mut p: Pictures, window: u64, of: u64, rgba: [u8], w: u64, h: u64) needs { ui.WindowHost } {
+    if p.room == 0 || w == 0 || h == 0 || rgba.len() / 4 / w < h { return }
+    while p.is_full(of) { if p.retire(of) is .Some(old) { release(window, old) } }
+    let image = upload(window, p.find(of), rgba, w, h)
+    if image.is_none() {
+        // The app may have filled the window with pictures of its own.
+        let .Some(old) = p.retire(of) else { return }
+        release(window, old)
+        image = upload(window, p.find(of), rgba, w, h)
+        if image.is_none() { return }
+    }
+    p.hold(of, image)
+}
+
+/// Forgets a picture, for one whose contents change under the same number.
+pub fn Pictures.drop(mut p: Pictures, window: u64, of: u64) needs { ui.WindowHost } {
+    for i in 0..p.held.len() {
+        if p.held[i].of == of {
+            release(window, p.held[i].image)
+            let _ = p.held.try_remove(i)
+            return
+        }
+    }
+}
+
+/// How many uploads there have been. A new number means there is something new to draw.
+@budget(max_heap_allocs: 0)
+pub fn Pictures.count(p: Pictures) -> u64 { p.uploads }
+
+/// Whether another picture has to go before `of` fits.
+@budget(max_heap_allocs: 0)
+fn Pictures.is_full(p: Pictures, of: u64) -> bool {
+    let others: u64 = 0
+    for u in p.held { if u.of != of { others += 1 } }
+    others >= std.num.max<u64>(p.room, 1)
+}
+
+/// Lets go of the picture unseen for longest, other than the one of `of`.
+fn Pictures.retire(mut p: Pictures, of: u64) -> Option<ui.ImageId> {
+    let oldest: Option<u64> = .None
+    for i in 0..p.held.len() {
+        if p.held[i].of == of { continue }
+        if oldest is .Some(o) && p.held[o].used <= p.held[i].used { continue }
+        oldest = .Some(i)
+    }
+    let .Some(i) = oldest else { return .None }
+    let image = p.held[i].image
+    let _ = p.held.try_remove(i)
+    .Some(image)
+}
+
+/// Notes an upload, which counts as seeing the picture.
+fn Pictures.hold(mut p: Pictures, of: u64, image: ui.ImageId) {
+    p.clock += 1
+    p.uploads += 1
+    for i in 0..p.held.len() { if p.held[i].of == of { p.held[i] = Upload { of, image, used: p.clock }; return } }
+    p.held.push(Upload { of, image, used: p.clock })
+}
+
+priv fn upload(window: u64, over: ui.ImageId, rgba: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    ui.ImageId { raw: ui.WindowHost.image(window, over.raw.to_u64(), rgba, w, h).to_u32() }
+}
+
+priv fn release(window: u64, image: ui.ImageId) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.release_image(window, image.raw.to_u64())
+}

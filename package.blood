@@ -1,4 +1,4 @@
-/// TOTEMui for Blood: 13 Signals (inputs) and 31 Readouts (outputs) over `ui`.
+/// TOTEMui for Blood: 13 Signals (inputs), 31 Readouts (outputs) and 2 long lists over `ui`.
 Package {
     name: "totem"
     version: "0.1.0"

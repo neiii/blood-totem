@@ -18,7 +18,7 @@ priv const ZERO: std.text.Char = std.text.Char('0')
 
 /// The kit's inks. Components take a `Tone`, never a raw color.
 @derive(Copy, Eq, Show)
-pub enum Tone { Paper, Muted, Line, Panel, Ink, Blue, Green, Red, Pink }
+pub enum Tone { Paper, Muted, Line, Lift, Panel, Ink, Blue, Green, Red, Pink, Amber }
 
 @budget(max_heap_allocs: 0)
 pub fn Tone.color(t: Tone) -> ui.Color { ui.Color.from_rgb(t.rgb(), 1.0) }
@@ -29,12 +29,14 @@ priv fn Tone.rgb(t: Tone) -> u32 {
         .Paper => 0xecebe6
         .Muted => 0x8a8a92
         .Line => 0x3c3c44
+        .Lift => 0x24242e
         .Panel => 0x101015
         .Ink => 0x07070a
         .Blue => 0x7aa8ff
         .Green => 0x3ee0a8
         .Red => 0xff5c5c
         .Pink => 0xf08ccc
+        .Amber => 0xe6b450
     }
 }
 

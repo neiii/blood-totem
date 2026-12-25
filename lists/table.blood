@@ -1,0 +1,194 @@
+/// A table that stays quick with thousands of rows.
+namespace totem
+
+@derive(Eq, Show)
+pub struct Column {
+    /// Stands in the head. `TICKS` and `LAMPS` make a column of boxes or lamps instead.
+    pub name: str = ""
+    /// Points. The column with 0 takes what is left.
+    pub width: f32 = 0.0
+    /// Lines up at the right edge, for numbers.
+    pub right: bool = false
+    /// Pressing the head reports `Change.Sort`.
+    pub sorts: bool = false
+}
+
+/// Names of the two columns that act on their own. Make them 9 points wide.
+pub const TICKS: str = "TICKS"
+pub const LAMPS: str = "LAMPS"
+
+/// What stands in one column of one row.
+@derive(Eq, Show)
+pub enum Cell {
+    Blank
+    /// The box that ticks the row.
+    Tick
+    /// A lamp that can be pressed.
+    Lamp(bool)
+    Text { text: str, tone: Tone = .Paper }
+}
+
+@derive(Eq, Show)
+pub struct Row {
+    pub cells: Vec<Cell>
+    /// The row whose details are open. Drawn on paper.
+    pub open: bool = false
+    pub ticked: bool = false
+    /// Quieter, for something that is switched off.
+    pub dimmed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Table {
+    pub width: f32
+    pub height: f32
+    /// The column the rows are sorted by, and whether it runs backwards.
+    pub sorted: Option<(u64, bool)> = .None
+    /// Rows can be moved, by dragging or with Alt and an arrow.
+    pub drags: bool = false
+    /// Whether every row is ticked, for the box in the head.
+    pub all: bool = false
+}
+
+const ROW: f32 = 19.0
+const HEAD: f32 = 23.0
+
+/// A table over `lines`. `row` is only asked for the items in view, so work the lines out when
+/// something changes and leave the drawing to it.
+///
+/// ```blood
+/// totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { width: 600.0, height: 400.0 }, { i => s.row(i) }) { e => .List(e) }
+/// ```
+pub fn table<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, rows: Rows, lines: [Line], columns: [Column], opts: Table,
+    row: |u64| -> Row, on: |RowsEdit| -> Msg,
+) {
+    let width = std.f32.floor(opts.width)
+    let height = std.num.max<f32>(opts.height - HEAD, 0.0)
+    let shape = Layout { head: GROUP, item: ROW }
+    let now = seen(lines, shape, rows, height)
+    let w = std.num.max<f32>(width - BAR, 0.0)
+    let xs = column_places(columns, w)
+    let at = rows.marked(lines.len())
+    let said: Vec<(str, u8)> = []
+    let spoken: str = ""
+    let group = v.open_col(key, ui.Box { w: .Fixed(width), h: .Fixed(HEAD + height) })
+    table_head(mut v, columns, xs, width, opts, place_at(lines, shape, now.scroll), on)
+    clipped(mut v, "body", width, height) { mut v =>
+        surface(mut v, "rows", width, height) { mut v =>
+            for s in now.strips {
+                let y = s.y - now.top
+                let over = rows.lights(s.first)
+                let words = match lines[s.first] {
+                    .Item(n) => {
+                        let r = row(n)
+                        row_art(mut v, y, w, r, columns, xs, over)
+                        row_words(r, columns)
+                    }
+                    _ => { head_art(mut v, y, w, lines[s.first], over); head_words(lines[s.first]) }
+                }
+                if at == .Some(s.first) { px(mut v, 0.0, y, 2.0, s.h, .Blue); spoken = words.0.clone() }
+                said.push(move words)
+            }
+            if rows.landing(now, shape) is .Some(place) { landing_bar(mut v, now, place, w) }
+            scroll_bar(mut v, width - 7.0, now)
+        }
+        v.decorative()
+        v.list("list", ui.Box { w: .Fixed(w), h: .Fixed(height) }, now.list()) { mut v =>
+            for i in 0..now.strips.len() { tell(mut v, "${now.strips[i].first}", said[i].0, w, now.strips[i].h, said[i].1) }
+        }
+    }
+    v.on_input { move ev =>
+        let under: Option<(u64, Zone)> = if now.at(ev.y) is .Some(s) {
+            let zone: Zone = match lines[s.first] {
+                .Head { action, .. } => head_zone(action, w, ev.x)
+                .Item(n) => if ev.kind is .Down { .. } { cell_zone(row(n), columns, xs, ev.x) } else { .Body }
+            }
+            .Some((s.first, zone))
+        } else { .None }
+        let reply = rows_input(rows, lines, shape, now, opts.drags, under, ev)
+        if reply is .Send(e) { return .Send(on(e)) }
+        if reply is .Take { .Take } else { .Pass }
+    }
+    v.describe(0, list_words(label, spoken, at, lines.len()))
+    v.end(move group)
+}
+
+/// Left edge and width of every column.
+priv fn column_places(columns: [Column], width: f32) -> Vec<(f32, f32)> {
+    let taken = 2.0 * EDGE - SPACE
+    let open: f32 = 0.0
+    for c in columns { taken += c.width + SPACE; if !(c.width > 0.0) { open += 1.0 } }
+    let share = std.f32.floor(std.num.max<f32>(width - taken, 0.0) / std.num.max<f32>(open, 1.0))
+    let x = EDGE
+    let out: Vec<(f32, f32)> = []
+    for c in columns {
+        let w = if c.width > 0.0 { std.f32.floor(c.width) } else { share }
+        out.push((x, w))
+        x += w + SPACE
+    }
+    out
+}
+
+/// What part of a row is at `x`. A box and a lamp also own half the space around them.
+priv fn cell_zone(r: Row, columns: [Column], xs: Vec<(f32, f32)>, x: f32) -> Zone {
+    for i in 0..std.num.min<u64>(r.cells.len(), columns.len()) {
+        if x < xs[i].0 - SPACE / 2.0 || x >= xs[i].0 + xs[i].1 + SPACE / 2.0 || r.cells[i] is .Blank { continue }
+        if columns[i].name == TICKS { return .Tick }
+        if columns[i].name == LAMPS { return .Lamp }
+    }
+    .Body
+}
+
+priv fn table_head<Msg>(mut v: ui.View<Msg>, columns: [Column], xs: Vec<(f32, f32)>, width: f32, opts: Table, place: Place, on: |RowsEdit| -> Msg) {
+    control(mut v, "head", width, HEAD) { mut v =>
+        px(mut v, 0.0, HEAD - 1.0, width, 1.0, .Line)
+        for i in 0..columns.len() {
+            let c = columns[i].clone()
+            let (x, w) = xs[i]
+            if c.name == TICKS { cube(mut v, x, 6.0, opts.all, .Paper, .Muted); continue }
+            let mark: str = if opts.sorted is .Some(s) && s.0 == i { if s.1 { "^" } else { "v" } } else { "" }
+            let name: str = if c.name == LAMPS { mark.clone() } else if mark.len() > 0 { "${c.name} $mark" } else { c.name.clone() }
+            say(mut v, x, 5.0, w, name, if mark.len() > 0 { .Paper } else { .Muted }, c.right)
+        }
+        for i in 0..columns.len() {
+            let ticks = columns[i].name == TICKS
+            if !ticks && !columns[i].sorts { continue }
+            let (x, w) = xs[i]
+            v.stack("press$i", ui.Box { w: .Hug, pad: ui.Insets { left: x - SPACE / 2.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.stack("hit", ui.Box { w: .Fixed(w + SPACE), h: .Fixed(HEAD - 2.0) }) { mut v =>
+                    if ticks {
+                        hit(mut v, "Select all", .Some(.Blue), false, on(RowsEdit { touch: .TickAll, place }))
+                        v.describe_switch(opts.all)
+                    } else {
+                        hit(mut v, "Sort by ${columns[i].name}", .Some(.Blue), false, on(RowsEdit { touch: .Sort(i), place }))
+                        if opts.sorted is .Some(s) && s.0 == i { v.describe(0, if s.1 { "descending" } else { "ascending" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn row_art<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, r: Row, columns: [Column], xs: Vec<(f32, f32)>, over: bool) {
+    if r.open { px(mut v, 0.0, y, w, ROW, .Paper) } else if r.ticked { px(mut v, 0.0, y, w, ROW, .Lift) } else if over { px(mut v, 0.0, y, w, ROW, .Panel) }
+    for i in 0..std.num.min<u64>(r.cells.len(), columns.len()) {
+        let (x, cw) = xs[i]
+        match r.cells[i] {
+            .Blank => {}
+            .Tick => cube(mut v, x, y + 5.0, r.ticked, if r.open { .Ink } else { .Paper }, if r.open { .Ink } else if over { .Muted } else { .Line })
+            .Lamp(on) => cube(mut v, x, y + 5.0, on, .Green, if r.open { .Ink } else { .Muted })
+            .Text { text, tone } => say(mut v, x, y + 3.0, cw, text, if r.open { .Ink } else if r.dimmed { .Muted } else { tone }, columns[i].right)
+        }
+    }
+}
+
+/// A row in words: its texts, then what its lamp and box say.
+priv fn row_words(r: Row, columns: [Column]) -> (str, u8) {
+    let words: str = ""
+    let cells = std.num.min<u64>(r.cells.len(), columns.len())
+    for i in 0..cells { if r.cells[i] is .Text { text, .. } { and_say(mut words, text) } }
+    for i in 0..cells { if r.cells[i] is .Lamp(on) { and_say(mut words, if on { "on" } else { "off" }) } }
+    if r.ticked { and_say(mut words, "ticked") }
+    (words, (if r.open { ui.SELECTED } else { 0 }) | (if r.ticked { ui.CHECKED } else { 0 }))
+}
