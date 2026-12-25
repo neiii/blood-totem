@@ -54,7 +54,7 @@ pub fn Tiles.picture(t: Tiles) -> ui.Size {
 @budget(max_heap_allocs: 0)
 priv fn Tiles.layout(t: Tiles) -> Layout {
     let p = t.picture()
-    Layout { across: t.across(), head: GROUP + 2.0, item: p.h + CAPTION + 1.0 + GUTTER, left: MARGIN, step: p.w + 2.0 + GUTTER }
+    Layout { across: t.across(), head: GROUP + 2.0, item: p.h + CAPTION + 1.0 + GUTTER, left: MARGIN, step: p.w + 2.0 + GUTTER, bar: std.num.max<f32>(std.f32.floor(t.width) - BAR, 0.0) }
 }
 
 /// The lines in view, first and one past the last: the ones whose pictures are worth having.
@@ -78,7 +78,7 @@ pub fn tiles<Msg>(
     let now = seen(lines, shape, rows, height)
     let pic = opts.picture()
     let (tw, th) = (pic.w + 2.0, pic.h + CAPTION + 1.0)
-    let w = std.num.max<f32>(width - BAR, 0.0)
+    let w = shape.bar
     let at = rows.marked(lines.len())
     // Asked for once each, in the order they are drawn.
     let shown: Vec<Tile> = []
@@ -142,7 +142,7 @@ pub fn tiles<Msg>(
                     px(mut v, MARGIN + c.to_f32() * shape.step - 5.0, place.strip.y - now.top + GUTTER, 2.0, th, .Blue)
                 } else { landing_bar(mut v, now, place, w) }
             }
-            scroll_bar(mut v, width - 7.0, now)
+            scroll_bar(mut v, width - 7.0, now, rows.drag is .Bar(_))
         }
         v.decorative()
     }
@@ -152,7 +152,8 @@ pub fn tiles<Msg>(
         } else { .None }
         // Where a tile has no lamp, that corner is like the rest of it.
         if ev.kind is .Down { .. } && under is .Some(u) && u.1 == .Lamp && lines[u.0] is .Item(n) && tile(n).lamp is .None { under = .Some((u.0, .Body)) }
-        let reply = rows_input(rows, lines, shape, now, opts.drags, under, ev)
+        let lamp = if ev.kind is .Key { key: .Space, .. } && rows.line(lines.len()) is .Some(i) && now.shows(i) && lines[i] is .Item(n) { tile(n).lamp is .Some(_) } else { true }
+        let reply = rows_input(rows, lines, shape, now, opts.drags, under, lamp, ev)
         if reply is .Send(e) { return .Send(on(e)) }
         if reply is .Take { .Take } else { .Pass }
     }

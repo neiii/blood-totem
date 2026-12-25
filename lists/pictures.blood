@@ -45,7 +45,8 @@ pub fn Pictures.put(mut p: Pictures, window: u64, of: u64, rgba: [u8], w: u64, h
     while p.is_full(of) { if p.retire(of) is .Some(old) { release(window, old) } }
     let image = upload(window, p.find(of), rgba, w, h)
     if image.is_none() {
-        // The app may have filled the window with pictures of its own.
+        // Either this picture won't do, or the app has filled the window with pictures of its own.
+        if !is_window_full(window) { return }
         let .Some(old) = p.retire(of) else { return }
         release(window, old)
         image = upload(window, p.find(of), rgba, w, h)
@@ -101,6 +102,15 @@ fn Pictures.hold(mut p: Pictures, of: u64, image: ui.ImageId) {
 
 priv fn upload(window: u64, over: ui.ImageId, rgba: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
     ui.ImageId { raw: ui.WindowHost.image(window, over.raw.to_u64(), rgba, w, h).to_u32() }
+}
+
+/// Whether the window has no place left, tried with a single pixel.
+priv fn is_window_full(window: u64) -> bool needs { ui.WindowHost } {
+    let dot: [u8; 4] = [0, 0, 0, 0]
+    let spare = upload(window, ui.ImageId.none(), dot, 1, 1)
+    if spare.is_none() { return true }
+    release(window, spare)
+    false
 }
 
 priv fn release(window: u64, image: ui.ImageId) needs { ui.WindowHost } {

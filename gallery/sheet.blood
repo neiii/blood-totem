@@ -338,7 +338,8 @@ fn words(mut v: ui.View<Msg>) {
     }
 }
 
-/// Both lists with a bit of everything: open, ticked and switched-off tapes, and the keyboard's line.
+/// Both lists with a bit of everything: open, ticked and switched-off tapes, and
+/// the keyboard's line in the table.
 fn shelves() -> (totem.gallery.Library, totem.gallery.Library) {
     let table = totem.gallery.Library.of(500)
     table.grouped = true
@@ -347,6 +348,7 @@ fn shelves() -> (totem.gallery.Library, totem.gallery.Library) {
     let grid = totem.gallery.Library.of(500)
     grid.grid = true
     for c in [totem.Change.Tick { first: 2, last: 2 }, .Open(4)] { grid.change(c) }
+    table.rows = totem.Rows { at: 8, keys: true }
     (table, grid)
 }
 

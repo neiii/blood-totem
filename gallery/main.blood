@@ -383,7 +383,8 @@ pub fn main() -> u8 {
         defer sh.close()
         let _ = totem.install_font(mut sh, "assets/fonts/DepartureMono-Regular.otf")
         let window = sh.host_handle()
-        let scale = sh.pixel_size().w.to_f32() / 1120.0
+        // Pixels to a point on the display the window opened on.
+        let scale: f32 = if sh.window_display() is .Some(d) { d.scale } else { 2.0 }
         let s = State.demo()
         let scene = ui.Scene.new<Msg>(1120.0, 900.0)
         sh.run_with(mut scene, mut s, 16, draw) { mut s, move msg, move cmds =>

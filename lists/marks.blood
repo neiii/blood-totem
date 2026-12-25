@@ -1,7 +1,7 @@
 /// What `table` and `tiles` both draw: text in one piece, boxes, lamps, group heads, the scroll bar.
 ///
 /// Everything in view is painted on one surface, and a second layer of clear text says it to screen
-/// readers. That is two nodes for a table's row, however many columns it has.
+/// readers. That is one node for a table's row, however many columns it has.
 namespace totem
 
 /// Side of a tick box and of a lamp.
@@ -44,13 +44,12 @@ fn cube<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, lit: Tone, unlit: To
     if on { px(mut v, x, y, BOX, BOX, lit) } else { outline(mut v, x, y, BOX, BOX, unlit) }
 }
 
-/// The rail at the right edge. It is only there when there is more to see.
-fn scroll_bar<Msg>(mut v: ui.View<Msg>, x: f32, now: Seen) {
-    if now.whole <= now.height || !(now.height > 0.0) { return }
-    let long = std.num.min<f32>(std.num.max<f32>(std.f32.round(now.height * now.height / now.whole), 16.0), now.height)
-    let y = std.f32.round((now.height - long) * now.scroll / (now.whole - now.height))
+/// The rail at the right edge and its thumb, which lights up while it is `held`. They are only there
+/// when there is more to see.
+fn scroll_bar<Msg>(mut v: ui.View<Msg>, x: f32, now: Seen, held: bool) {
+    let .Some(t) = now.thumb() else { return }
     px(mut v, x + 2.0, 0.0, 1.0, now.height, .Line)
-    px(mut v, x, y, 5.0, long, .Muted)
+    px(mut v, x, t.y, 5.0, t.long, if held { .Paper } else { .Muted })
 }
 
 /// The bar across the list where a dragged line would land between two strips.

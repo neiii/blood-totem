@@ -144,8 +144,10 @@ totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { w
 | Arrows, Page Up and Down, Home, End | Move |
 | Enter | Open a line, or fold a group |
 | Space | Press its lamp |
-| X, or the box | Tick it. With Shift, tick everything since the last one |
+| X, or the box | Tick it |
+| Shift with X, or with a click anywhere on a line | Tick everything from the line clicked or ticked last |
 | Drag, or Alt with an arrow | Move the line, if `drags` is on |
+| Wheel, or the scroll bar | Scroll |
 | Escape | Call off a drag |
 
 `Pictures` uploads the pictures for `tiles` and drops the ones unseen for longest. Cut each one to `Tiles.picture` times the display's scale. [`gallery/library.blood`](gallery/library.blood) has all of it in use.
