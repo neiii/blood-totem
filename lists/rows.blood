@@ -30,12 +30,17 @@ pub struct Rows {
     pub at: u64 = 0
     /// Whether the keyboard was used last. Only then is its line marked.
     keys: bool = false
-    /// The line ticked last, where a Shift range starts.
-    ticked: Option<u64> = .None
+    /// The line clicked or ticked last, where a Shift range starts.
+    anchor: Option<u64> = .None
+    /// The column Up and Down keep to, across heads and short rows.
+    column: Option<u64> = .None
     over: Option<u64> = .None
     drag: Drag = .None
-    /// A timer from `follow` is on its way.
+    /// A timer from `follow` is on its way. It counts for the drag with this number only.
     waiting: bool = false
+    turn: u32 = 0
+    /// When X was typed, until it comes up.
+    typed: Option<u64> = .None
     place: Place = Place {}
 }
 
@@ -48,7 +53,7 @@ pub enum Change {
     Tick { first: u64, last: u64 }
     /// The box in the table's head: tick everything, or nothing if everything is ticked.
     TickAll
-    /// The lamp was pressed.
+    /// The lamp was pressed, or Space. On a group's head Space means the whole group.
     Flip(u64)
     Fold(u64)
     /// The button at the right end of a group's head.
@@ -61,7 +66,7 @@ pub enum Change {
 
 /// What a list reports. Hand it to `Rows.apply`.
 @derive(Copy, Eq, Show)
-pub struct RowsEdit { touch: Touch, place: Place = Place {}, keys: bool = false }
+pub struct RowsEdit { touch: Touch, place: Place = Place {}, keys: bool = false, typed: Option<u64> = .None }
 
 @derive(Copy, Eq, Show)
 enum Touch {
@@ -69,14 +74,18 @@ enum Touch {
     Over(Option<u64>)
     /// The keyboard came to the list, or went elsewhere.
     Focus(bool)
-    Cursor(u64)
+    Cursor { line: u64, column: Option<u64> }
     Press { line: u64, x: f32, y: f32 }
     Drag { line: u64, x: f32, y: f32, toward: Option<f32> }
     /// A drag was dropped in front of `before`.
     Drop { line: u64, before: u64 }
     Cancel
+    /// Took the scroll bar, this far below the top of its thumb.
+    Grab(f32)
     /// The timer from `Rows.follow` ran out.
-    Pull
+    Pull(u32)
+    /// X is still down, or came up.
+    Typed(Option<u64>)
     Open(u64)
     Tick { from: u64, line: u64 }
     TickAll
@@ -93,6 +102,8 @@ enum Drag {
     Held { line: u64, x: f32, y: f32 }
     /// Under the pointer at `x`, `y`. At an edge the list scrolls `toward` that end.
     Moving { line: u64, x: f32, y: f32, toward: Option<f32> }
+    /// The scroll bar, held this far below the top of its thumb.
+    Bar(f32)
 }
 
 /// A scroll position, and what stood there. The points mean something else once the lines are laid
@@ -114,39 +125,54 @@ priv const BRINK: f32 = 20.0
 /// How far it scrolls, and how many times a second.
 priv const PULL: f32 = 8.0
 priv const PULL_FPS: u32 = 60
+/// X typed again within this time, with no word of it coming up, is the same press. Only the Mac
+/// says when a key comes up, and typed text doesn't say that it repeats.
+priv const HOLD_NS: u64 = 1_000_000_000
 
 /// Keeps the list's own state current, and returns what is left for the app to do.
 @budget(max_heap_allocs: 0)
 pub fn Rows.apply(mut r: Rows, e: RowsEdit) -> Change {
-    if e.touch is .Pull { r.pull(); return .None }
+    if e.touch is .Pull(turn) { if turn == r.turn { r.pull() }; return .None }
     r.top = e.place.top
     r.place = e.place
     match e.touch {
-        .Pull => .None
+        .Pull(_) => .None
         .Scroll => { r.over = .None; .None }
         .Over(line) => { r.over = line; .None }
-        .Focus(on) => { r.keys = on; .None }
-        .Cursor(line) => { r.go(line, e.keys); .None }
-        .Press { line, x, y } => { r.go(line, e.keys); r.drag = .Held { line, x, y }; .None }
+        .Focus(on) => { r.keys = on; r.typed = .None; .None }
+        .Typed(at) => { r.typed = at; .None }
+        .Cursor { line, column } => { r.go(line, e.keys); r.column = column; .None }
+        .Press { line, x, y } => {
+            r.go(line, e.keys)
+            r.drag = .Held { line, x, y }
+            r.waiting = false
+            r.turn = r.turn.wrapping_add(1)
+            .None
+        }
+        .Grab(grip) => { r.keys = false; r.over = .None; r.drag = .Bar(grip); .None }
         .Drag { line, x, y, toward } => { r.drag = .Moving { line, x, y, toward }; .None }
         .Cancel => { r.drag = .None; .None }
         .Drop { line, before } => {
             r.drag = .None
             if before == line || before == line + 1 { return .None }
-            r.go(if before > line { before - 1 } else { before }, e.keys)
+            let to = if before > line { before - 1 } else { before }
+            r.go(to, e.keys)
+            if r.anchor is .Some(i) { r.anchor = .Some(shifted(i, line, to)) }
             .Move { line, before }
         }
-        .Open(line) => { r.drag = .None; r.go(line, e.keys); .Open(line) }
+        .Open(line) => { r.drag = .None; r.go(line, e.keys); r.anchor = .Some(line); .Open(line) }
         .Tick { from, line } => {
             r.go(line, e.keys)
-            r.ticked = .Some(line)
+            r.anchor = .Some(line)
+            r.typed = e.typed
             .Tick { first: std.num.min<u64>(from, line), last: std.num.max<u64>(from, line) }
         }
         .TickAll => .TickAll
         .Flip(line) => { r.go(line, e.keys); .Flip(line) }
-        .Fold(line) => { r.go(line, e.keys); .Fold(line) }
+        // Every line may be another one now, so a range can't start from before.
+        .Fold(line) => { r.go(line, e.keys); r.anchor = .None; .Fold(line) }
         .Act(line) => { r.go(line, e.keys); .Act(line) }
-        .Sort(column) => .Sort(column)
+        .Sort(column) => { r.anchor = .None; .Sort(column) }
     }
 }
 
@@ -156,11 +182,17 @@ pub fn Rows.apply(mut r: Rows, e: RowsEdit) -> Change {
 pub fn Rows.follow<Msg>(mut r: Rows, mut cmds: ui.Cmds<Msg>, on: |RowsEdit| -> Msg) {
     if r.waiting || r.pulled_to() == r.top { return }
     r.waiting = true
-    cmds.after(frame(PULL_FPS), on(RowsEdit { touch: .Pull }))
+    cmds.after(frame(PULL_FPS), on(RowsEdit { touch: .Pull(r.turn) }))
 }
 
 @budget(max_heap_allocs: 0)
-priv fn Rows.go(mut r: Rows, line: u64, keys: bool) { r.at = line; r.keys = keys }
+priv fn Rows.go(mut r: Rows, line: u64, keys: bool) { r.at = line; r.keys = keys; r.column = .None; r.typed = .None }
+
+/// Where line `i` is after `line` went to `to`.
+@budget(max_heap_allocs: 0)
+priv fn shifted(i: u64, line: u64, to: u64) -> u64 {
+    if i == line { to } else if line < i && i <= to { i - 1 } else if to <= i && i < line { i + 1 } else { i }
+}
 
 /// Where a drag at the edge is taking the list, which is where it is if there is none.
 @budget(max_heap_allocs: 0)
@@ -177,13 +209,17 @@ priv fn Rows.pull(mut r: Rows) {
 /// The line to mark as the keyboard's, in a list of `count`.
 @budget(max_heap_allocs: 0)
 fn Rows.marked(r: Rows, count: u64) -> Option<u64> {
-    if r.keys && count > 0 { .Some(std.num.min<u64>(r.at, count - 1)) } else { .None }
+    if r.keys { r.line(count) } else { .None }
 }
+
+/// The keyboard's line, marked or not.
+@budget(max_heap_allocs: 0)
+fn Rows.line(r: Rows, count: u64) -> Option<u64> { if count > 0 { .Some(std.num.min<u64>(r.at, count - 1)) } else { .None } }
 
 /// Whether to light a line up: the one under the pointer, or the one it is dragging.
 @budget(max_heap_allocs: 0)
 fn Rows.lights(r: Rows, line: u64) -> bool {
-    match r.drag { .None => r.over == .Some(line), .Held { line: held, .. } | .Moving { line: held, .. } => held == line }
+    match r.drag { .None => r.over == .Some(line), .Held { line: held, .. } | .Moving { line: held, .. } => held == line, .Bar(_) => false }
 }
 
 /// How a list's lines fall into strips. A table has one line in each, a grid as many as fit.
@@ -195,6 +231,8 @@ struct Layout {
     /// Left edge of the first item in a strip, and the distance from one to the next.
     left: f32 = 0.0
     step: f32 = 0.0
+    /// Where the lines end and the scroll bar begins.
+    bar: f32
 }
 
 /// Lines `first..end` side by side, `y` points down the whole list.
@@ -228,6 +266,11 @@ fn seen(lines: [Line], shape: Layout, rows: Rows, height: f32) -> Seen {
         }
         whole = s.y + s.h
     }
+    // The keyboard's line stays in view too, if it was.
+    if moved && rows.marked(lines.len()) is .Some(at) && at >= was.line {
+        let rows_seen = std.f32.ceil(height / was.item).to_u64()
+        if at - was.line < rows_seen * was.across { wanted = reveal(lines, shape, at, wanted, height) }
+    }
     let scroll = std.num.clamp<f32>(wanted, 0.0, std.num.max<f32>(whole - height, 0.0))
     let top = std.f32.round(scroll)
     let strips: Vec<Strip> = []
@@ -258,6 +301,31 @@ priv fn each_strip(lines: [Line], shape: Layout, visit: |Strip| -> ()) {
 @budget(max_heap_allocs: 0)
 priv fn Seen.most(s: Seen) -> f32 { std.num.max<f32>(s.whole - s.height, 0.0) }
 
+/// The part of the scroll bar that shows where the view is, if there is more to see.
+@derive(Copy)
+struct Thumb { y: f32, long: f32 }
+
+@budget(max_heap_allocs: 0)
+fn Seen.thumb(s: Seen) -> Option<Thumb> {
+    if s.whole <= s.height || !(s.height > 0.0) { return .None }
+    let long = std.num.min<f32>(std.num.max<f32>(std.f32.round(s.height * s.height / s.whole), 16.0), s.height)
+    .Some(Thumb { y: std.f32.round((s.height - long) * s.scroll / s.most()), long })
+}
+
+/// The scroll position that puts the thumb's top at `y`.
+@budget(max_heap_allocs: 0)
+priv fn Seen.thumb_to(s: Seen, t: Thumb, y: f32) -> f32 {
+    let room = s.height - t.long
+    if room > 0.0 { s.most() * std.num.clamp<f32>(y / room, 0.0, 1.0) } else { s.scroll }
+}
+
+/// Whether any of `line` is in view.
+@budget(max_heap_allocs: 0)
+fn Seen.shows(s: Seen, line: u64) -> bool {
+    for strip in s.strips { if strip.first <= line && line < strip.end { return true } }
+    false
+}
+
 /// The strip under `y`, measured from the top of the view.
 @budget(max_heap_allocs: 0)
 fn Seen.at(s: Seen, y: f32) -> Option<Strip> {
@@ -283,33 +351,39 @@ priv fn place_at(lines: [Line], shape: Layout, top: f32) -> Place {
     place
 }
 
-/// The scroll position that brings `line` into view, moving as little as possible. A line taller than
-/// the view shows its top.
+/// The scroll position nearest `top` that has `line` in view. A line taller than the view shows its
+/// top.
 @budget(max_heap_allocs: 0)
-priv fn reveal(lines: [Line], shape: Layout, line: u64, now: Seen) -> f32 {
-    let to = now.scroll
+priv fn reveal(lines: [Line], shape: Layout, line: u64, top: f32, height: f32) -> f32 {
+    let to = top
     each_strip(lines, shape) { s =>
         if s.first <= line && line < s.end {
-            if s.y < now.scroll || s.h > now.height { to = s.y }
-            else if s.y + s.h > now.scroll + now.height { to = s.y + s.h - now.height }
+            if s.y < top || s.h > height { to = s.y } else if s.y + s.h > top + height { to = s.y + s.h - height }
         }
     }
     to
 }
 
-/// The line one strip up or down, keeping its place across.
+/// How far across its strip a line is.
 @budget(max_heap_allocs: 0)
-priv fn step(lines: [Line], shape: Layout, from: u64, down: bool) -> u64 {
-    let (to, across): (u64, u64) = (from, 0)
+priv fn column_of(lines: [Line], shape: Layout, line: u64) -> u64 {
+    let column: u64 = 0
+    each_strip(lines, shape) { s => if s.first <= line && line < s.end { column = line - s.first } }
+    column
+}
+
+/// The line one strip up or down, as near to `column` as that strip goes.
+@budget(max_heap_allocs: 0)
+priv fn step(lines: [Line], shape: Layout, from: u64, down: bool, column: u64) -> u64 {
+    let to = from
     let last: Option<Strip> = .None
     let found = false
     each_strip(lines, shape) { s =>
         if found {
-            to = std.num.min<u64>(s.first + across, s.end - 1)
+            to = std.num.min<u64>(s.first + column, s.end - 1)
             found = false
         } else if s.first <= from && from < s.end {
-            across = from - s.first
-            if down { found = true } else if last is .Some(p) { to = std.num.min<u64>(p.first + across, p.end - 1) }
+            if down { found = true } else if last is .Some(p) { to = std.num.min<u64>(p.first + column, p.end - 1) }
         }
         last = .Some(s)
     }
@@ -318,17 +392,17 @@ priv fn step(lines: [Line], shape: Layout, from: u64, down: bool) -> u64 {
 
 /// Where a movement key takes the keyboard from `at`, or `.None` for any other key.
 @budget(max_heap_allocs: 0)
-priv fn walk_to(lines: [Line], shape: Layout, at: u64, height: f32, key: ui.KeyIn) -> Option<u64> {
+priv fn walk_to(lines: [Line], shape: Layout, at: u64, column: u64, height: f32, key: ui.KeyIn) -> Option<u64> {
     let last = lines.len() - 1
     match key {
-        .Up | .Down => .Some(step(lines, shape, at, key is .Down))
+        .Up | .Down => .Some(step(lines, shape, at, key is .Down, column))
         .Left => if shape.across > 1 { .Some(if at > 0 { at - 1 } else { 0 }) } else { .None }
         .Right => if shape.across > 1 { .Some(std.num.min<u64>(at + 1, last)) } else { .None }
         .Home => .Some(0)
         .End => .Some(last)
         .PageUp | .PageDown => {
             let line = at
-            for _ in 0..std.num.max<u64>((height / shape.item).to_u64(), 1) { line = step(lines, shape, line, key is .PageDown) }
+            for _ in 0..std.num.max<u64>((height / shape.item).to_u64(), 1) { line = step(lines, shape, line, key is .PageDown, column) }
             .Some(line)
         }
         _ => .None
@@ -369,10 +443,11 @@ fn Rows.landing(r: Rows, now: Seen, shape: Layout) -> Option<Landing> {
 enum Zone { Body, Tick, Lamp, Fold, Act }
 
 /// Everything a long list does with an event. `under` is the line at the pointer, and what of it.
-fn rows_input(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: bool, under: Option<(u64, Zone)>, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
+/// `lamp` is whether Space has one to press.
+fn rows_input(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: bool, under: Option<(u64, Zone)>, lamp: bool, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
     let reply = match ev.kind {
         .Down { .. } | .Up { .. } | .Move | .Leave | .Cancel | .Wheel { .. } => rows_pointer(rows, lines, shape, now, drags, under, ev)
-        _ => rows_key(rows, lines, shape, now, drags, ev)
+        _ => rows_key(rows, lines, shape, now, drags, lamp, ev)
     }
     match reply {
         .Send(e) => .Send(RowsEdit { place: place_at(lines, shape, e.place.top), ..e })
@@ -386,18 +461,23 @@ priv fn ask(touch: Touch, top: f32, keys: bool) -> ui.Reply<RowsEdit> {
     .Send(RowsEdit { touch, place: Place { top }, keys })
 }
 
-/// Ticks `line`, or with `through` everything between it and the one ticked last.
+/// Ticks `line`, or with `through` everything between it and the one clicked or ticked last.
 @budget(max_heap_allocs: 0)
 priv fn Rows.tick(r: Rows, line: u64, count: u64, through: bool) -> Touch {
-    .Tick { from: if through { std.num.min<u64>(r.ticked ?? line, count - 1) } else { line }, line }
+    .Tick { from: if through { std.num.min<u64>(r.anchor ?? line, count - 1) } else { line }, line }
 }
 
 priv fn rows_pointer(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: bool, under: Option<(u64, Zone)>, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
     match ev.kind {
+        .Down { button: .Left, .. } if ev.x >= shape.bar => {
+            let .Some(t) = now.thumb() else { return ask(.Focus(false), now.scroll, false) }
+            // The rail jumps to the pointer, with the thumb's middle under it.
+            if ev.y >= t.y && ev.y < t.y + t.long { ask(.Grab(ev.y - t.y), now.scroll, false) } else { ask(.Grab(t.long / 2.0), now.thumb_to(t, ev.y - t.long / 2.0), false) }
+        }
         .Down { button: .Left, .. } => {
             let .Some((line, zone)) = under else { return ask(.Focus(false), now.scroll, false) }
             let touch: Touch = match zone {
-                .Body => if drags { .Press { line, x: ev.x, y: ev.y } } else { .Open(line) }
+                .Body => if ev.mods.shift { rows.tick(line, lines.len(), true) } else if drags { .Press { line, x: ev.x, y: ev.y } } else { .Open(line) }
                 .Tick => rows.tick(line, lines.len(), ev.mods.shift)
                 .Lamp => .Flip(line)
                 .Fold => .Fold(line)
@@ -407,14 +487,16 @@ priv fn rows_pointer(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags:
         }
         .Move => match rows.drag {
             .None => {
-                let line: Option<u64> = if under is .Some(u) { .Some(u.0) } else { .None }
+                let line: Option<u64> = if under is .Some(u) && ev.x < shape.bar { .Some(u.0) } else { .None }
                 if line == rows.over { .Pass } else { ask(.Over(line), now.scroll, false) }
             }
             .Held { line, x, y } => if std.f32.abs(ev.x - x) < SLACK && std.f32.abs(ev.y - y) < SLACK { .Take } else { drag_to(line, now, ev) }
             .Moving { line, .. } => drag_to(line, now, ev)
+            .Bar(grip) => if now.thumb() is .Some(t) { ask(.Scroll, now.thumb_to(t, ev.y - grip), false) } else { .Take }
         }
         .Up { button: .Left } => match rows.drag {
             .None => .Take
+            .Bar(_) => ask(.Cancel, now.scroll, false)
             .Held { line, .. } => ask(if line < lines.len() { .Open(line) } else { .Cancel }, now.scroll, false)
             .Moving { line, .. } => {
                 // The list may have changed since the drag began.
@@ -441,30 +523,32 @@ priv fn drag_to(line: u64, now: Seen, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
 }
 
 /// Arrows, Page Up and Down, Home and End move. Space presses the lamp, X ticks, and with Shift
-/// everything since the last tick. Enter opens or folds. Alt with an arrow moves the line itself.
-priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: bool, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
+/// everything since the last line clicked or ticked. Enter opens or folds. Alt with an arrow moves the line itself.
+priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: bool, lamp: bool, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
     if ev.kind is .Focus { return ask(.Focus(true), now.scroll, false) }
     if ev.kind is .Blur { return ask(.Focus(false), now.scroll, false) }
-    if lines.len() == 0 || ev.mods.cmd || ev.mods.ctrl { return .Pass }
-    let at = std.num.min<u64>(rows.at, lines.len() - 1)
+    if ev.kind is .KeyUp { .. } { return if rows.typed is .Some(_) { ask(.Typed(.None), now.scroll, false) } else { .Pass } }
+    let .Some(at) = rows.line(lines.len()) else { return .Pass }
+    if ev.mods.cmd || ev.mods.ctrl { return .Pass }
+    let column = rows.column ?? column_of(lines, shape, at)
     match ev.kind {
         // A window sends letters as text. Only shortcuts and tests send them as keys.
-        .Text { text } if text == "x" || text == "X" => tick_key(rows, lines, now, at, ev.mods)
-        .Key { key: .Char { ch }, .. } if (ch == 120 || ch == 88) && !ev.mods.opt => tick_key(rows, lines, now, at, ev.mods)
+        .Text { text } if text == "x" || text == "X" => tick_key(rows, lines, now, at, ev)
+        .Key { key: .Char { ch }, .. } if (ch == 120 || ch == 88) && !ev.mods.opt => tick_key(rows, lines, now, at, ev)
         .Key { key: .Escape, .. } => if rows.drag is .None { .Pass } else { ask(.Cancel, now.scroll, false) }
         // A drag has the list to itself until it ends.
         .Key { .. } if !(rows.drag is .None) => .Take
         .Key { key, .. } if ev.mods.opt => {
             let arrow = key is .Up | .Down | .Left | .Right
             if !arrow || !drags { return .Pass }
-            let .Some(to) = walk_to(lines, shape, at, now.height, key) else { return .Pass }
+            let .Some(to) = walk_to(lines, shape, at, column, now.height, key) else { return .Pass }
             if to == at || !(lines[at] is .Item(_)) { return .Take }
-            ask(.Drop { line: at, before: if to > at { to + 1 } else { to } }, reveal(lines, shape, to, now), true)
+            ask(.Drop { line: at, before: if to > at { to + 1 } else { to } }, reveal(lines, shape, to, now.scroll, now.height), true)
         }
-        .Key { key: .Space, repeat } => if repeat { .Take } else { ask(.Flip(at), now.scroll, true) }
+        .Key { key: .Space, repeat } => if repeat || !lamp { .Take } else { ask(.Flip(at), now.scroll, true) }
         .Key { key: .Enter, repeat } => if repeat { .Take } else { ask(if lines[at] is .Item(_) { .Open(at) } else { .Fold(at) }, now.scroll, true) }
-        .Key { key, .. } => match walk_to(lines, shape, at, now.height, key) {
-            .Some(to) => ask(.Cursor(to), reveal(lines, shape, to, now), true)
+        .Key { key, .. } => match walk_to(lines, shape, at, column, now.height, key) {
+            .Some(to) => ask(.Cursor { line: to, column: if key is .Up | .Down | .PageUp | .PageDown { .Some(column) } else { .None } }, reveal(lines, shape, to, now.scroll, now.height), true)
             .None => .Pass
         }
         _ => .Pass
@@ -472,6 +556,8 @@ priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: boo
 }
 
 @budget(max_heap_allocs: 0)
-priv fn tick_key(rows: Rows, lines: [Line], now: Seen, at: u64, mods: ui.Mods) -> ui.Reply<RowsEdit> {
-    if rows.drag is .None { ask(rows.tick(at, lines.len(), mods.shift), now.scroll, true) } else { .Take }
+priv fn tick_key(rows: Rows, lines: [Line], now: Seen, at: u64, ev: ui.InputEvent) -> ui.Reply<RowsEdit> {
+    if !(rows.drag is .None) { return .Take }
+    if rows.typed is .Some(then) && ev.time_ns >= then && ev.time_ns - then < HOLD_NS { return ask(.Typed(.Some(ev.time_ns)), now.scroll, true) }
+    .Send(RowsEdit { touch: rows.tick(at, lines.len(), ev.mods.shift), place: Place { top: now.scroll }, keys: true, typed: .Some(ev.time_ns) })
 }

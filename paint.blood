@@ -12,7 +12,7 @@ namespace totem
 
 /// Face slot the kit registers Departure Mono in.
 pub const FACE: u8 = ui.FACE_USER
-/// Slot of the same font with the kit's tracking built in, for text fields.
+/// Slot of the same font with the kit's tracking built in, for text fields and long lists.
 priv const FIELD_FACE: u8 = ui.FACE_USER + 1
 
 /// How far text leans off a half point, for displays that have none.

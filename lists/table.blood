@@ -65,9 +65,9 @@ pub fn table<Msg>(
 ) {
     let width = std.f32.floor(opts.width)
     let height = std.num.max<f32>(opts.height - HEAD, 0.0)
-    let shape = Layout { head: GROUP, item: ROW }
+    let shape = Layout { head: GROUP, item: ROW, bar: std.num.max<f32>(width - BAR, 0.0) }
     let now = seen(lines, shape, rows, height)
-    let w = std.num.max<f32>(width - BAR, 0.0)
+    let w = shape.bar
     let xs = column_places(columns, w)
     let at = rows.marked(lines.len())
     let said: Vec<(str, u8)> = []
@@ -91,7 +91,7 @@ pub fn table<Msg>(
                 said.push(move words)
             }
             if rows.landing(now, shape) is .Some(place) { landing_bar(mut v, now, place, w) }
-            scroll_bar(mut v, width - 7.0, now)
+            scroll_bar(mut v, width - 7.0, now, rows.drag is .Bar(_))
         }
         v.decorative()
         v.list("list", ui.Box { w: .Fixed(w), h: .Fixed(height) }, now.list()) { mut v =>
@@ -106,7 +106,8 @@ pub fn table<Msg>(
             }
             .Some((s.first, zone))
         } else { .None }
-        let reply = rows_input(rows, lines, shape, now, opts.drags, under, ev)
+        let lamp = if ev.kind is .Key { key: .Space, .. } && rows.line(lines.len()) is .Some(i) && now.shows(i) && lines[i] is .Item(n) { has_lamp(row(n), columns) } else { true }
+        let reply = rows_input(rows, lines, shape, now, opts.drags, under, lamp, ev)
         if reply is .Send(e) { return .Send(on(e)) }
         if reply is .Take { .Take } else { .Pass }
     }
@@ -138,6 +139,11 @@ priv fn cell_zone(r: Row, columns: [Column], xs: Vec<(f32, f32)>, x: f32) -> Zon
         if columns[i].name == LAMPS { return .Lamp }
     }
     .Body
+}
+
+priv fn has_lamp(r: Row, columns: [Column]) -> bool {
+    for i in 0..std.num.min<u64>(r.cells.len(), columns.len()) { if columns[i].name == LAMPS && r.cells[i] is .Lamp(_) { return true } }
+    false
 }
 
 priv fn table_head<Msg>(mut v: ui.View<Msg>, columns: [Column], xs: Vec<(f32, f32)>, width: f32, opts: Table, place: Place, on: |RowsEdit| -> Msg) {
