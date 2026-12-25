@@ -49,7 +49,7 @@ fn cube<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, lit: Tone, unlit: To
 fn scroll_bar<Msg>(mut v: ui.View<Msg>, x: f32, now: Seen, held: bool) {
     let .Some(t) = now.thumb() else { return }
     px(mut v, x + 2.0, 0.0, 1.0, now.height, .Line)
-    px(mut v, x, t.y, 5.0, t.long, if held { .Paper } else { .Muted })
+    px(mut v, x, std.f32.round(t.y), 5.0, t.long, if held { .Paper } else { .Muted })
 }
 
 /// The bar across the list where a dragged line would land between two strips.

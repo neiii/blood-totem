@@ -125,8 +125,9 @@ priv const BRINK: f32 = 20.0
 /// How far it scrolls, and how many times a second.
 priv const PULL: f32 = 8.0
 priv const PULL_FPS: u32 = 60
-/// X typed again within this time, with no word of it coming up, is the same press. Only the Mac
-/// says when a key comes up, and typed text doesn't say that it repeats.
+/// X typed again within this time, with no word of it coming up, is the same press. Typed text doesn't
+/// say that it repeats, and only the Mac says when a key comes up. So a Mac set to a longer delay
+/// than this ticks twice when X is held, and elsewhere two quick presses on one line count as one.
 priv const HOLD_NS: u64 = 1_000_000_000
 
 /// Keeps the list's own state current, and returns what is left for the app to do.
@@ -303,13 +304,17 @@ priv fn Seen.most(s: Seen) -> f32 { std.num.max<f32>(s.whole - s.height, 0.0) }
 
 /// The part of the scroll bar that shows where the view is, if there is more to see.
 @derive(Copy)
-struct Thumb { y: f32, long: f32 }
+struct Thumb {
+    /// Not on a whole point, or taking it would scroll by the difference.
+    y: f32
+    long: f32
+}
 
 @budget(max_heap_allocs: 0)
 fn Seen.thumb(s: Seen) -> Option<Thumb> {
     if s.whole <= s.height || !(s.height > 0.0) { return .None }
     let long = std.num.min<f32>(std.num.max<f32>(std.f32.round(s.height * s.height / s.whole), 16.0), s.height)
-    .Some(Thumb { y: std.f32.round((s.height - long) * s.scroll / s.most()), long })
+    .Some(Thumb { y: (s.height - long) * s.scroll / s.most(), long })
 }
 
 /// The scroll position that puts the thumb's top at `y`.
@@ -476,9 +481,10 @@ priv fn rows_pointer(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags:
         }
         .Down { button: .Left, .. } => {
             let .Some((line, zone)) = under else { return ask(.Focus(false), now.scroll, false) }
+            if ev.mods.shift { return ask(rows.tick(line, lines.len(), true), now.scroll, false) }
             let touch: Touch = match zone {
-                .Body => if ev.mods.shift { rows.tick(line, lines.len(), true) } else if drags { .Press { line, x: ev.x, y: ev.y } } else { .Open(line) }
-                .Tick => rows.tick(line, lines.len(), ev.mods.shift)
+                .Body => if drags { .Press { line, x: ev.x, y: ev.y } } else { .Open(line) }
+                .Tick => rows.tick(line, lines.len(), false)
                 .Lamp => .Flip(line)
                 .Fold => .Fold(line)
                 .Act => .Act(line)
@@ -530,7 +536,9 @@ priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: boo
     if ev.kind is .KeyUp { .. } { return if rows.typed is .Some(_) { ask(.Typed(.None), now.scroll, false) } else { .Pass } }
     let .Some(at) = rows.line(lines.len()) else { return .Pass }
     if ev.mods.cmd || ev.mods.ctrl { return .Pass }
-    let column = rows.column ?? column_of(lines, shape, at)
+    // A column from another layout means nothing here.
+    let kept: Option<u64> = if rows.place.across == shape.across { rows.column } else { .None }
+    let column = kept ?? column_of(lines, shape, at)
     match ev.kind {
         // A window sends letters as text. Only shortcuts and tests send them as keys.
         .Text { text } if text == "x" || text == "X" => tick_key(rows, lines, now, at, ev)
@@ -545,6 +553,8 @@ priv fn rows_key(rows: Rows, lines: [Line], shape: Layout, now: Seen, drags: boo
             if to == at || !(lines[at] is .Item(_)) { return .Take }
             ask(.Drop { line: at, before: if to > at { to + 1 } else { to } }, reveal(lines, shape, to, now.scroll, now.height), true)
         }
+        // Whether a line out of view has a lamp isn't known. Show it first.
+        .Key { key: .Space, .. } if !now.shows(at) => ask(.Cursor { line: at, column: .None }, reveal(lines, shape, at, now.scroll, now.height), true)
         .Key { key: .Space, repeat } => if repeat || !lamp { .Take } else { ask(.Flip(at), now.scroll, true) }
         .Key { key: .Enter, repeat } => if repeat { .Take } else { ask(if lines[at] is .Item(_) { .Open(at) } else { .Fold(at) }, now.scroll, true) }
         .Key { key, .. } => match walk_to(lines, shape, at, column, now.height, key) {
