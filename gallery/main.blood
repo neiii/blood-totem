@@ -1,4 +1,4 @@
-/// `blood run totem.gallery.main`: every Signal, Readout and long list on one page.
+/// `blood run totem.gallery.main`: every component on one page.
 namespace totem.gallery
 
 @derive(Eq)
@@ -21,6 +21,7 @@ pub enum Msg {
     Look(u64)
     Group
     Tick
+    Desk(Do)
 }
 
 pub struct State {
@@ -44,6 +45,7 @@ pub struct State {
     pub trail: Vec<totem.Point> = []
     pub samples: Vec<f64> = []
     pub library: Library = Library.of(1_000)
+    pub desk: Desk = Desk {}
 }
 
 pub fn State.demo() -> State {
@@ -61,15 +63,28 @@ fn key(name: str, face: totem.Face) -> Option<totem.Binding> {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let ground = v.style(totem.backdrop(0.0))
+    // Dialogs and menus cover the window, so they come last in a group that fills it.
+    v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            bar(s, mut v)
+            contents(s, mut v)
+        }
+        over(s, mut v)
+    }
+}
+
+fn contents(s: State, mut v: ui.View<Msg>) {
     let root = v.style(totem.backdrop(24.0))
     v.scroll("root", ui.Box { h: .Fill, gap: 28.0, style: root }) { mut v =>
         let top: Vec<totem.FaceKey> = [
             totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
         ]
         totem.header(mut v, "title", "TOTEM", totem.Header {
-            keys: move top, status: "13 SIGNALS / 31 READOUTS / 2 LISTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
+            keys: move top, status: "13 SIGNALS / 31 READOUTS / 2 LISTS / 15 WINDOW PARTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
         })
         lists(s, mut v)
+        desk(s.desk, mut v)
         signals(s, mut v)
         readouts(s, mut v)
     }
@@ -362,6 +377,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Look(i) => s.library.grid = i == 1
         .Group => { s.library.grouped = !s.library.grouped; s.library.sort() }
+        .Desk(d) => s.answer(move d, mut cmds)
         .Tick => {
             if s.playback == .Playing {
                 s.angle = totem.sweep(s.angle, totem.FPS)

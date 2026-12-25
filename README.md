@@ -1,10 +1,10 @@
 # TOTEMui for Blood
 
-Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Signals (inputs), 31 Readouts (outputs) and 2 long lists, drawn with Blood's own `ui` package.
+Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Signals (inputs), 31 Readouts (outputs), 2 long lists and 15 window parts, drawn with Blood's own `ui` package.
 
 **[TOTEMui](https://github.com/iltimasd/totemui) is the work of Iltimas Doha**, who created the concept, design and components for Svelte 5. This is an unofficial community port.
 
-**You're on the `experimental` branch.** It adds components that TOTEMui doesn't have, so far the long lists. [`master`](https://github.com/neiii/blood-totem/tree/master) has the port alone.
+**You're on the `experimental` branch.** It adds components that TOTEMui doesn't have, so far the long lists and the parts of an ordinary window. [`master`](https://github.com/neiii/blood-totem/tree/master) has the port alone.
 
 ![Seven instruments in motion: a fader, an encoder, an XY pad, a scope, event lanes, a transport and a trigger pad](assets/hero.gif)
 
@@ -88,7 +88,7 @@ Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](
 
 ## Components
 
-![All 46 components on one sheet, grouped into lists, signals, level and state, time, plots and text](assets/gallery.png)
+![All 61 components on one sheet, grouped into lists, windows, signals, level and state, time, plots and text](assets/gallery.png)
 
 `blood show totem.Fader` prints a component's options, and `blood map 'totem.*' --sig` lists the whole API.
 
@@ -153,6 +153,52 @@ totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { w
 | Escape | Call off a drag |
 
 `Pictures` uploads the pictures for `tiles` and drops the ones unseen for longest. Cut each one to `Tiles.picture` times the display's scale. [`gallery/library.blood`](gallery/library.blood) has all of it in use.
+
+### Windows · 15
+
+| Part | What it is |
+| --- | --- |
+| `action` | A low button: normal, the default one, or red for deleting |
+| `tick` `lamp` | A box to tick, and a lamp to press |
+| `tabs` `filters` | Words to choose one from, and words that each switch on and off |
+| `search` | A search field with a cross to clear it |
+| `title` | A heading at 22 or 33 points |
+| `dialog` | A question over the whole window |
+| `menu` `entry` | A box of choices, and one line of it |
+| `notice` | One line across the window that says what happened |
+| `hint` | The name of a picture, on paper |
+| `paragraph` | Words that break over several lines |
+| `card` `ties` | A card that floats over a picture, and the lines that tie cards to points on it |
+
+Draw a dialog or a menu last, in a group that fills the window. In `ui` only your `on` can move the keyboard, so the parts tell you where to send it:
+
+```blood
+// draw
+let stops = totem.dialog(mut v, "ask", "ERASE THE TAPE?", 420.0, .Some(.Close), { mut v =>
+    totem.action(mut v, "keep", "KEEP IT", totem.Action { weight: .Default }, .Close)
+    totem.action(mut v, "erase", "ERASE", totem.Action { weight: .Danger }, .Erase)
+}) { mut v => totem.paragraph(mut v, "why", "Its four minutes are lost.", 388.0, .Paper) }
+stops.keys(mut v) { id => .Go(id) }
+```
+
+```blood
+// on
+.Ask => { s.asks = true; cmds.focus(totem.answer_of(ui.key("root").child("ask"), "keep")) }
+.Close => { s.asks = false; cmds.focus(totem.focus_of(ui.key("root").child("erase"))) }
+.Go(id) => cmds.focus(id)
+```
+
+| Call | Gives the id of |
+| --- | --- |
+| `focus_of(at)` | An `action`, `tick`, `lamp`, `search`, `entry` or `card` |
+| `answer_of(at, key)` | An answer of a dialog |
+| `body_of(at)` | A dialog's body, to find what is in it |
+| `entry_of(at, key)` | An entry of a menu |
+| `tab_of(at, i)` | One of the `tabs` |
+
+`Stops.keys` keeps Tab going round inside, and lets the arrows, Home and End walk a menu. Escape and a press outside close both. In a dialog, Enter presses the `Default` answer, unless the keyboard is on another answer. `watch_focus` tells you when the keyboard is on a control, so that a `hint` can show for it too. [`gallery/desk.blood`](gallery/desk.blood) has all of it in use.
+
+`Label.even` puts a label's letters on whole points, for displays that aren't Retina.
 
 To draw instruments of your own in the same style, start with `surface`, `px`, `ink`, `sprite` and `mark`.
 

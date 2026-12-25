@@ -1,0 +1,76 @@
+/// Cards that float over a picture, and the lines that tie them to points on it.
+namespace totem
+
+@derive(Copy, Eq, Show)
+pub struct Card {
+    pub width: f32 = 236.0
+    pub open: bool = false
+    /// Quieter, while another card is open.
+    pub faded: bool = false
+}
+
+/// A flat card with a light title bar. The whole bar is a button that opens and closes it, and
+/// `body` goes under it.
+@inline
+pub fn card<Msg>(mut v: ui.View<Msg>, key: str, name: str, note: str, opts: Card, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let frame = v.style(ui.Style {
+        bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some((if opts.open { Tone.Paper } else { Tone.Line }).color())
+        pad: ui.Insets.all(1.0)
+    })
+    let group = v.open_col(key, ui.Box { w: .Fixed(opts.width), style: frame })
+    card_bar(mut v, name, note, opts.width - 2.0, opts, move msg)
+    let quiet = v.style(ui.Style { opacity: if opts.faded { DISABLED } else { 1.0 } })
+    let inside = v.open_col("body", ui.Box { style: quiet })
+    body(mut v)
+    v.end(move inside)
+    v.end(move group)
+}
+
+priv fn card_bar<Msg>(mut v: ui.View<Msg>, name: str, note: str, w: f32, opts: Card, move msg: Msg) {
+    let group = v.open_stack("press", ui.Box { w: .Fixed(w), h: .Fixed(17.0) })
+    let note_w = std.num.min<f32>(width_of(note), std.num.max<f32>(w - 12.0, 0.0))
+    for over in [false, true] {
+        layer(mut v, if over { "over" } else { "idle" }, if over { .Over } else { .Idle }) { mut v =>
+            px(mut v, 0.0, 0.0, w, 17.0, if over { .Pink } else if opts.faded { .Muted } else { .Paper })
+            say(mut v, 6.0, 2.0, w - 12.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), name, .Ink)
+            say(mut v, w - 6.0 - note_w, 2.0, note_w, note, .Ink, true)
+        }
+    }
+    let words = name.clone()
+    and_say(mut words, note)
+    hit(mut v, words, .Some(.Blue), false, move msg)
+    v.describe(if opts.open { ui.EXPANDED } else { 0 }, "")
+    v.end(move group)
+}
+
+/// A line from a card's edge to its point, in points of the surface both lie on.
+@derive(Copy, Eq, Show)
+pub struct Tie { pub card: Point, pub to: Point, pub lit: bool = false }
+
+/// Ties in one canvas. Each takes four strokes, and `ui` draws 256 of them at most in a canvas.
+priv const KNOT: u64 = 60
+
+/// Draws the ties over a picture `w` by `h` points large. Each leaves its card straight, then turns to
+/// the dot on its point.
+pub fn ties<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, all: [Tie]) {
+    surface(mut v, key, w, h) { mut v =>
+        for part in 0..(all.len() + KNOT - 1) / KNOT {
+            screen(mut v, "part$part", w, h) { mut c =>
+                for i in part * KNOT..std.num.min<u64>(all.len(), (part + 1) * KNOT) { tie_art(mut c, all[i]) }
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn tie_art(mut c: ui.canvas.Ctx, t: Tie) {
+    let ink = (if t.lit { Tone.Paper } else { Tone.Muted }).color()
+    let pen = ui.canvas.StrokeStyle { width: 1.0, ink }
+    let away: f64 = if t.to.x > t.card.x { 16.0 } else { -16.0 }
+    let turn = ui.canvas.Pt.new((t.card.x + away).to_f32(), t.card.y.to_f32())
+    let to = ui.canvas.Pt.new(t.to.x.to_f32(), t.to.y.to_f32())
+    c.line(ui.canvas.Pt.new(t.card.x.to_f32(), t.card.y.to_f32()), turn, pen)
+    c.line(turn, to, pen)
+    c.ring(to, 2.0, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { width: 4.0, ink: Tone.Ink.color() })
+    c.ring(to, 3.5, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { width: 1.5, ink })
+}

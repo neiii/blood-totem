@@ -59,3 +59,53 @@ test "a group folds, ticks and switches as one" {
     l.change(.Fold(0))
     assert l.lines.len() == all - under.len()
 }
+
+/// Sends a key and draws again.
+fn press(mut w: ui.Scene<totem.gallery.Msg>, mut s: totem.gallery.State, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key, mods: ui.Mods {} }, totem.gallery.draw, totem.gallery.on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+}
+
+test "the keyboard goes into the gallery's menu and dialog, and comes back" {
+    let s = totem.gallery.State.demo()
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    let window = ui.key("window")
+    let bar = window.child("page").child("bar")
+    press(mut w, mut s, .Tab)
+    assert w.focused() == totem.focus_of(bar.child("line").child("more"))
+    press(mut w, mut s, .Enter)
+    assert w.focused() == totem.entry_of(window.child("more"), "speed0")
+    // Past EXPORT, which is disabled.
+    for _ in 0..3u64 { press(mut w, mut s, .Down) }
+    assert w.focused() == totem.entry_of(window.child("more"), "clear")
+    press(mut w, mut s, .Enter)
+    assert !s.desk.more && s.desk.asks && w.focused() == totem.answer_of(window.child("ask"), "keep")
+    press(mut w, mut s, .Escape)
+    assert !s.desk.asks && w.focused() == totem.focus_of(bar.child("line").child("ask"))
+    press(mut w, mut s, .Enter)
+    press(mut w, mut s, .Tab)
+    press(mut w, mut s, .Enter)
+    assert s.trail.len() == 0 && w.focused() == totem.focus_of(bar.child("notice").child("line").child("undo"))
+    press(mut w, mut s, .Enter)
+    assert s.trail.len() == 5 && w.focused() == totem.focus_of(bar.child("line").child("ask"))
+}
+
+test "the gallery hands the keyboard on when a tab moves or a search is cleared" {
+    let s = totem.gallery.State.demo()
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    let row = ui.key("window").child("page").child("root").child("desk").child("desk-1")
+    let tabs = row.child("TABS / FILTERS").child("tabs")
+    w.input_with(mut s, .Focus { id: totem.tab_of(tabs, 0) }, totem.gallery.draw, totem.gallery.on)
+    press(mut w, mut s, .Right)
+    assert s.desk.section == 1 && w.focused() == totem.tab_of(tabs, 1)
+    let find = row.child("SEARCH").child("find")
+    w.input_with(mut s, .Focus { id: totem.focus_of(find) }, totem.gallery.draw, totem.gallery.on)
+    press(mut w, mut s, .Char { ch: 97 })
+    w.input_with(mut s, .Activate { id: find.child("clear").child("cross").child("action") }, totem.gallery.draw, totem.gallery.on)
+    assert s.desk.find == "" && w.focused() == totem.focus_of(find)
+}

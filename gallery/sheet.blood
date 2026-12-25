@@ -7,7 +7,7 @@ namespace totem.gallery.sheet
 enum Msg { Noop }
 
 const W: f32 = 1205.0
-const H: f32 = 3332.0
+const H: f32 = 4083.0
 /// Inside of a section's frame, and of a cell as wide as that.
 const RACK: f32 = 1123.0
 const LIST_W: f32 = RACK - 32.0
@@ -72,9 +72,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     big(mut v, "n", "2", 44.0, .Amber)
                     totem.label(mut v, "l", "LISTS", totem.Label { tone: .Muted })
                 }
+                v.col("parts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    big(mut v, "n", "15", 44.0, .Blue)
+                    totem.label(mut v, "l", "WINDOW PARTS", totem.Label { tone: .Muted })
+                }
             }
         }
         section(mut v, "Lists", "2", "THOUSANDS OF THINGS", .Amber) { mut v => lists(s, mut v) }
+        section(mut v, "Windows", "15", "WHAT AN ORDINARY WINDOW NEEDS", .Blue) { mut v => windows(mut v) }
         section(mut v, "Signals", "13", "TAKE INPUT", .Pink) { mut v => signals(s, mut v) }
         section(mut v, "Level and state", "10", "HOW MUCH, AND WHETHER IT IS ON", .Green) { mut v => level(mut v) }
         section(mut v, "Time", "5", "WHEN IT HAPPENED", .Blue) { mut v => time(s, mut v) }
@@ -86,6 +91,97 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 fn lists(s: State, mut v: ui.View<Msg>) {
     cell(mut v, "table", RACK, 318.0) { mut v => totem.gallery.shelf(mut v, "c", s.table, LIST_W, 260.0) { _e => .Noop } }
     cell(mut v, "tiles", RACK, 398.0) { mut v => totem.gallery.shelf(mut v, "c", s.grid, LIST_W, GRID_H) { _e => .Noop } }
+}
+
+/// Lets a dialog or a menu cover `w` by `h` points here instead of the whole sheet.
+fn small_window(mut v: ui.View<Msg>, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let (vw, vh) = (v.vw, v.vh)
+    v.vw = w
+    v.vh = h
+    v.stack("c", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => body(mut v) }
+    v.vw = vw
+    v.vh = vh
+}
+
+fn windows(mut v: ui.View<Msg>) {
+    small_parts(mut v)
+    boxes(mut v)
+    cards_and_words(mut v)
+    cell(mut v, "notice", RACK, 80.0) { mut v => erased(mut v) }
+}
+
+// The compiler refuses a piece with a body two blocks deep in here, so these have functions of their own.
+fn erased(mut v: ui.View<Msg>) {
+    totem.notice(mut v, "c", "The tape is erased.", LIST_W) { mut v => totem.action(mut v, "undo", "UNDO", totem.Action {}, .Noop) }
+}
+
+fn question(mut v: ui.View<Msg>) {
+    let _stops = totem.dialog(mut v, "c", "ERASE THE TAPE?", 420.0, .Some(.Noop), { mut v =>
+        totem.action(mut v, "keep", "KEEP IT", totem.Action { weight: .Default }, .Noop)
+        totem.action(mut v, "erase", "ERASE", totem.Action { weight: .Danger }, .Noop)
+    }) { mut v => totem.paragraph(mut v, "why", "Its four minutes are lost. The other tapes stay where they are.", 388.0, .Paper) }
+}
+
+fn choices(mut v: ui.View<Msg>) {
+    let _stops = totem.menu(mut v, "c", 0.0, 0.0, 200.0, .Noop) { mut v =>
+        totem.entry(mut v, "a", "HALF SPEED", 198.0, totem.Entry { lamp: .Some(false) }, .Noop)
+        totem.entry(mut v, "b", "FULL SPEED", 198.0, totem.Entry { lamp: .Some(true) }, .Noop)
+        totem.entry(mut v, "d", "EXPORT", 198.0, totem.Entry { note: "SOON", disabled: true }, .Noop)
+        totem.entry(mut v, "e", "ERASE", 198.0, totem.Entry { note: "12", danger: true }, .Noop)
+    }
+}
+
+fn small_parts(mut v: ui.View<Msg>) {
+    line(mut v, "1") { mut v =>
+        cell(mut v, "action", 180.0, 170.0) { mut v =>
+            totem.action(mut v, "a", "PLAY", totem.Action {}, .Noop)
+            totem.action(mut v, "b", "SAVE", totem.Action { weight: .Default }, .Noop)
+            totem.action(mut v, "d", "ERASE", totem.Action { weight: .Danger }, .Noop)
+            totem.action(mut v, "e", "LOCKED", totem.Action { disabled: true }, .Noop)
+        }
+        cell(mut v, "tick", 170.0, 170.0) { mut v =>
+            totem.tick(mut v, "a", "LOOP TAPE", true, .Noop)
+            totem.tick(mut v, "b", "REVERSE", false, .Noop)
+        }
+        cell(mut v, "lamp", 170.0, 170.0) { mut v =>
+            totem.lamp(mut v, "a", "MONITOR", true, .Noop)
+            totem.lamp(mut v, "b", "ECHO", false, .Noop)
+        }
+        cell(mut v, "tabs", 200.0, 170.0) { mut v => totem.tabs(mut v, "c", ["TAPES", "MAKERS"], 0) { _i => .Noop } }
+        cell(mut v, "filters", 200.0, 170.0) { mut v =>
+            totem.filters(mut v, "c", [totem.Filter { name: "DRONE", on: true }, totem.Filter { name: "LOOP" }, totem.Filter { name: "FIELD", on: true }]) { _i => .Noop }
+        }
+        cell(mut v, "search", 198.0, 170.0) { mut v =>
+            totem.search(mut v, "a", "Find a tape", "", 166.0) { move _t => .Noop }
+            totem.search(mut v, "b", "Find a tape", "slow tide", 166.0) { move _t => .Noop }
+        }
+    }
+}
+
+fn boxes(mut v: ui.View<Msg>) {
+    line(mut v, "2") { mut v =>
+        cell(mut v, "dialog", 560.0, 240.0) { mut v => small_window(mut v, 528.0, 179.0) { mut v => question(mut v) } }
+        cell(mut v, "menu, entry", 281.0, 240.0) { mut v => small_window(mut v, 249.0, 179.0) { mut v => choices(mut v) } }
+        cell(mut v, "title", 280.0, 240.0) { mut v =>
+            totem.title(mut v, "a", "Slow Tide", .Big)
+            totem.title(mut v, "b", "Radio", .Huge)
+        }
+    }
+}
+
+fn cards_and_words(mut v: ui.View<Msg>) {
+    line(mut v, "3") { mut v =>
+        cell(mut v, "paragraph", 280.0, 170.0) { mut v =>
+            totem.paragraph(mut v, "c", "Words that break over as many lines as they need. One longer than a line is cut.", 248.0, .Muted)
+        }
+        cell(mut v, "card, ties", 552.0, 170.0) { mut v => totem.gallery.cards(mut v, "c", .Some(0)) { _i => .Noop } }
+        cell(mut v, "hint", 289.0, 170.0) { mut v =>
+            v.stack("c", ui.Box { w: .Fixed(80.0), h: .Fixed(50.0) }) { mut v =>
+                totem.surface(mut v, "art", 80.0, 27.0) { mut v => totem.sprite(mut v, 29.0, 3.0, totem.art.PLAY, .Green) }
+                totem.hint(mut v, "name", 40.0, 31.0, "Play")
+            }
+        }
+    }
 }
 
 fn signals(s: State, mut v: ui.View<Msg>) {

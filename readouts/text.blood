@@ -2,13 +2,19 @@
 namespace totem
 
 @derive(Copy, Eq, Show)
-pub struct Label { pub tone: Tone = .Paper, pub rule: bool = false }
+pub struct Label {
+    pub tone: Tone = .Paper
+    pub rule: bool = false
+    /// Puts the letters on whole points, a little wider apart, so that they are sharp on displays that
+    /// aren't Retina too.
+    pub even: bool = false
+}
 
 /// A caption. `rule` puts a bar in front of it.
 pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, opts: Label) {
     let bits: Vec<Bit> = []
     if opts.rule { bits.push(.Rule(opts.tone)); bits.push(.Gap(4.0)) }
-    push_label(mut bits, text, opts.tone)
+    if opts.even { push_text(mut bits, text, opts.tone) } else { push_label(mut bits, text, opts.tone) }
     strip(mut v, key, bits)
 }
 

@@ -1,0 +1,318 @@
+/// What appears over a window or along its edge: dialogs, menus, notices, hints and paragraphs.
+///
+/// `ui` lets only an app's `on` move the keyboard, with `cmds.focus`. So these pieces do what they can
+/// alone, and name the ids for the rest: `answer_of` and `entry_of` for opening, `focus_of` for going
+/// back, and `Stops.keys` for moving inside.
+///
+/// ```blood
+/// // draw
+/// let stops = totem.dialog(mut v, "ask", "DELETE IT?", 400.0, .Some(.Close), { mut v => … }) { mut v => … }
+/// stops.keys(mut v) { id => .Go(id) }
+/// // on
+/// .Ask => { s.asking = true; cmds.focus(totem.answer_of(ASK, "keep")) }
+/// .Close => { s.asking = false; cmds.focus(totem.focus_of(DELETE)) }
+/// .Go(id) => cmds.focus(id)
+/// ```
+namespace totem
+
+/// The controls inside a dialog or a menu, in order.
+pub struct Stops { pub ids: Vec<ui.Id>, frame: ui.Id, menu: bool }
+
+/// Lets the keyboard walk the stops: Tab in both, and in a menu also the arrows, Home and End. `on` gets
+/// the id to hand to `cmds.focus`. Call it right after the piece, in the same group.
+pub fn Stops.keys<Msg>(s: Stops, mut v: ui.View<Msg>, on: |ui.Id| -> Msg) {
+    let n = s.ids.len()
+    if n == 0 { return }
+    let shift = ui.Mods { shift: true }
+    for i in 0..=n {
+        // The last round is for a keyboard that isn't on any of them yet.
+        let owner = if i < n { s.ids[i] } else { ui.Id.none() }
+        let next = if i < n { s.ids[(i + 1) % n] } else { s.ids[0] }
+        let back = if i < n { s.ids[(i + n - 1) % n] } else { s.ids[n - 1] }
+        bind(mut v, s.frame, owner, .Tab, ui.Mods {}, on(next))
+        bind(mut v, s.frame, owner, .Tab, shift, on(back))
+        if !s.menu { continue }
+        bind(mut v, s.frame, owner, .Down, ui.Mods {}, on(next))
+        bind(mut v, s.frame, owner, .Up, ui.Mods {}, on(back))
+        bind(mut v, s.frame, owner, .Home, ui.Mods {}, on(s.ids[0]))
+        bind(mut v, s.frame, owner, .End, ui.Mods {}, on(s.ids[n - 1]))
+    }
+}
+
+/// What `View.on_key` does, for a control declared earlier. Without an owner, what `View.key` does
+/// inside `scope`.
+priv fn bind<Msg>(mut v: ui.View<Msg>, scope: ui.Id, owner: ui.Id, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
+    let at = v.msgs.len().to_u32()
+    v.msgs.push(move msg)
+    bind_to(mut v, scope, owner, key, mods, at)
+}
+
+/// `bind` to a message the view already holds.
+priv fn bind_to<Msg>(mut v: ui.View<Msg>, scope: ui.Id, owner: ui.Id, key: ui.KeyIn, mods: ui.Mods, msg: u32) {
+    let own = !owner.is_none()
+    let id = (if own { owner.child("on_key") } else { scope.child("key") }).index(key.hash()).index(mods.hash())
+    v.decl.has_routes = true
+    v.decl.keys.push(ui.engine.KeyBind { key, mods, msg, id, scope: if own { owner } else { scope }, owner })
+}
+
+/// The controls declared from node `first` on.
+priv fn stops_from<Msg>(v: ui.View<Msg>, first: u64) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    for i in first..v.decl.len() {
+        let takes = v.decl.kind[i] is .Button || v.decl.msg[i] is .Some(_)
+        if !takes { for m in v.decl.marks { if m.input_handler && m.node.to_u64() == i { takes = true } } }
+        if takes { out.push(v.decl.id[i]) }
+    }
+    out
+}
+
+/// The clear ground that covers the window and sends `away` when it is pressed.
+priv fn outside<Msg>(mut v: ui.View<Msg>, move away: Msg) {
+    hit(mut v, "Close", .Some(.Blue), false, move away)
+}
+
+/// Enter on the ground around a dialog closes it, instead of pressing the `Default` answer.
+priv fn enter_itself<Msg>(mut v: ui.View<Msg>, at: ui.Id) {
+    let .Some(node) = v.decl.find(at.child("action")) else { return }
+    if v.decl.msg[node.to_u64()] is .Some(msg) { bind_to(mut v, at, at.child("action"), .Enter, ui.Mods {}, msg) }
+}
+
+/// Where the parts of the `dialog` at `at` are: `focus_of(body_of(at).child("name"))` for a search field
+/// `"name"` in its body.
+@budget(max_heap_allocs: 0)
+pub fn body_of(at: ui.Id) -> ui.Id { at.child("place").child("frame").child("body") }
+
+/// The id to hand to `cmds.focus` for an answer of the `dialog` at `at`.
+@budget(max_heap_allocs: 0)
+pub fn answer_of(at: ui.Id, key: str) -> ui.Id { focus_of(at.child("place").child("frame").child("answers").child(key)) }
+
+/// The id to hand to `cmds.focus` for an entry of the `menu` at `at`.
+@budget(max_heap_allocs: 0)
+pub fn entry_of(at: ui.Id, key: str) -> ui.Id { focus_of(at.child("place").child("frame").child(key)) }
+
+/// A question over the whole window, `width` points wide. Escape and a press outside send `away`; with
+/// `.None`, only an answer closes it. Enter presses the `Default` action among the `answers`, unless
+/// the keyboard is on another answer.
+///
+/// Draw it last, as a child of a group that starts at the window's corner. See the top of this file for
+/// moving the keyboard into it and back.
+@inline
+pub fn dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>, key: str, name: str, width: f32, move away: Option<Msg>,
+    answers: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> (),
+) -> Stops {
+    let (vw, vh) = (v.width(), v.height())
+    let at = v.scope_id().child(key)
+    let wide = std.num.min<f32>(std.f32.floor(width), vw)
+    let place = ui.Insets { left: std.f32.round((vw - wide) / 2.0), top: std.f32.round(vh * 0.13), right: 0.0, bottom: 0.0 }
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color().with_alpha(0.72)) })
+    let whole = v.open_stack(key, ui.Box { w: .Fixed(vw), h: .Fixed(vh), style: scrim })
+    if away is .Some(m) {
+        v.key(.Escape, ui.Mods {}, m.clone())
+        outside(mut v, m.clone())
+        enter_itself(mut v, at)
+    }
+    let seat = v.open_col("place", ui.Box { w: .Hug, pad: place })
+    let edge = window_frame(mut v)
+    let frame = v.open_col("frame", ui.Box { w: .Fixed(wide), style: edge })
+    v.describe_dialog()
+    // `ui` gives a dialog no label, so its name goes in the description.
+    v.describe(0, name)
+    let first = v.decl.len()
+    dialog_name(mut v, name, wide - 2.0)
+    let inside = v.open_col("body", ui.Box { pad: ui.Insets.all(14.0), gap: 8.0 })
+    body(mut v)
+    v.end(move inside)
+    surface(mut v, "rule", wide - 2.0, 1.0) { mut v => px(mut v, 0.0, 0.0, wide - 2.0, 1.0, .Line) }
+    let from = v.decl.len()
+    let row = v.open_row("answers", ui.Box { pad: ui.Insets.xy(14.0, 9.0), gap: 10.0 })
+    answers(mut v)
+    v.end(move row)
+    enter_keys(mut v, at, from)
+    let ids = stops_from(v, first)
+    v.end(move frame)
+    v.end(move seat)
+    v.end(move whole)
+    Stops { ids: move ids, frame: at, menu: false }
+}
+
+/// Ground and edge of a dialog or a menu. It keeps presses from reaching what is behind.
+priv fn window_frame<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some(Tone.Paper.color()), pad: ui.Insets.all(1.0) })
+}
+
+priv fn dialog_name<Msg>(mut v: ui.View<Msg>, name: str, w: f32) {
+    surface(mut v, "name", w, 20.0) { mut v =>
+        px(mut v, 0.0, 0.0, w, 20.0, .Paper)
+        say(mut v, 10.0, 3.0, w - 20.0, name, .Ink)
+        speak(mut v, name)
+    }
+}
+
+/// Enter presses the `Default` answer from anywhere in the dialog at `at`, and any other answer while the
+/// keyboard is on it. The answers start at node `from`.
+priv fn enter_keys<Msg>(mut v: ui.View<Msg>, at: ui.Id, from: u64) {
+    let chosen: Option<u32> = .None
+    for i in from..v.decl.len() {
+        let .Some(msg) = v.decl.msg[i] else { continue }
+        let id = v.decl.id[i]
+        bind_to(mut v, at, id, .Enter, ui.Mods {}, msg)
+        if chosen is .None && is_default(v, i) { chosen = .Some(msg) }
+    }
+    if chosen is .Some(msg) { bind_to(mut v, at, ui.Id.none(), .Enter, ui.Mods {}, msg) }
+}
+
+/// Whether node `i` is the button of a `Default` action.
+priv fn is_default<Msg>(v: ui.View<Msg>, i: u64) -> bool {
+    let press = v.decl.parent[i]
+    if press == ui.NO_NODE { return false }
+    let seat = v.decl.parent[press.to_u64()]
+    if seat == ui.NO_NODE { return false }
+    v.decl.find(v.decl.id[seat.to_u64()].child(DEFAULT)) is .Some(_)
+}
+
+/// A box of `entry` lines with its top left corner at `x`, `y` in the window. Escape and a press outside
+/// send `away`. Draw it like a `dialog`, and call `Stops.keys` on the result, or the arrows do nothing.
+@inline
+pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, width: f32, move away: Msg, body: |mut ui.View<Msg>| -> ()) -> Stops {
+    let (vw, vh) = (v.width(), v.height())
+    let at = v.scope_id().child(key)
+    let ground = v.style(ui.Style { overlay: true })
+    let left = std.num.max<f32>(std.num.min<f32>(std.f32.round(x), vw - width), 0.0)
+    let whole = v.open_stack(key, ui.Box { w: .Fixed(vw), h: .Fixed(vh), style: ground })
+    v.key(.Escape, ui.Mods {}, away.clone())
+    outside(mut v, move away)
+    let seat = v.open_col("place", ui.Box { w: .Hug, pad: ui.Insets { left, top: std.f32.round(y), right: 0.0, bottom: 0.0 } })
+    let edge = window_frame(mut v)
+    let frame = v.open_col("frame", ui.Box { w: .Fixed(width), style: edge })
+    let first = v.decl.len()
+    body(mut v)
+    let ids = stops_from(v, first)
+    v.end(move frame)
+    v.end(move seat)
+    v.end(move whole)
+    Stops { ids: move ids, frame: at, menu: true }
+}
+
+@derive(Eq, Show)
+pub struct Entry {
+    /// Stands at the right, such as a count or a key.
+    pub note: str = ""
+    /// Lit for the current one of a set.
+    pub lamp: Option<bool> = .None
+    /// It deletes something.
+    pub danger: bool = false
+    pub disabled: bool = false
+}
+
+/// One line of a menu. Make it 2 points narrower than the menu, whose edge takes them.
+pub fn entry<Msg>(mut v: ui.View<Msg>, key: str, name: str, width: f32, opts: Entry, move msg: Msg) {
+    let seat = v.open_stack(key, ui.Box { w: .Fixed(width), h: .Fixed(LOW) })
+    let on = opts.lamp == .Some(true)
+    if opts.disabled { let _ = move msg } else {
+        press_area(mut v, name, .Blue, true, move msg) { mut v => v.describe(if on { ui.SELECTED } else { 0 }, opts.note) }
+    }
+    let off = opts.disabled
+    let x: f32 = if opts.lamp.is_some() { 25.0 } else { 8.0 }
+    let note_w = std.num.min<f32>(width_of(opts.note), std.num.max<f32>(width - x - 8.0, 0.0))
+    surface(mut v, "words", width, LOW) { mut v =>
+        if opts.lamp.is_some() { if on { dab(mut v, 8.0, 5.0, BOX, BOX, .Green, off) } else { frame_in(mut v, 8.0, 5.0, BOX, BOX, .Muted, off) } }
+        let room = std.num.max<f32>(width - x - 8.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), 0.0)
+        let tone: Tone = if opts.danger { .Red } else { .Paper }
+        ink_in(mut v, x, 3.0, fit(name, (room / CELL).to_u64()), tone.shade(off), CELL)
+        ink_in(mut v, width - 8.0 - note_w, 3.0, fit(opts.note, (note_w / CELL).to_u64()), Tone.Muted.shade(off), CELL)
+        if off { silent(mut v, name, opts.note, if on { ui.SELECTED } else { 0 }) }
+    }
+    if !off { v.decorative() }
+    v.end(move seat)
+}
+
+/// One line across the window that says what happened. `body` puts what can be done about it at the
+/// right end. A text that is too long is cut off, but read out in full.
+@inline
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    let ground = v.style(ui.Style { bg: .Some(Tone.Panel.color()) })
+    let group = v.open_col(key, ui.Box { w: .Fixed(width), style: ground })
+    let line = v.open_row("line", ui.Box { h: .Fixed(29.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) })
+    notice_text(mut v, text)
+    body(mut v)
+    v.end(move line)
+    surface(mut v, "rule", width, 1.0) { mut v => px(mut v, 0.0, 0.0, width, 1.0, .Line) }
+    v.end(move group)
+}
+
+priv fn notice_text<Msg>(mut v: ui.View<Msg>, text: str) {
+    let cut = v.style(ui.Style { clip_children: true })
+    v.stack("text", ui.Box { w: .Fill, h: .Fixed(LINE), style: cut }) { mut v =>
+        say(mut v, 0.0, 0.0, width_of(text), text, .Paper)
+        speak(mut v, text)
+    }
+}
+
+/// The name of something that only shows a picture, on paper, centred on `x` with its top at `y`. Show it
+/// under the pointer and for the keyboard:
+///
+/// ```blood
+/// v.button_box("play", "Play", …)
+/// totem.watch_focus(mut v) { here => .Named(here) }
+/// if v.hover_within(v.scope_id().child("play")) || s.named { totem.hint(mut v, "name", 20.0, 44.0, "Play") }
+/// ```
+///
+/// Screen readers skip it, so give the picture its name as well.
+pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, text: str) {
+    let w = width_of(text) + 11.0
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pad = ui.Insets { left: std.num.max<f32>(std.f32.round(x - w / 2.0), 0.0), top: std.f32.round(y), right: 0.0, bottom: 0.0 }
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, style, pad }) { mut v =>
+        surface(mut v, "paper", w, 17.0) { mut v =>
+            px(mut v, 0.0, 0.0, w, 17.0, .Paper)
+            say(mut v, 6.0, 2.0, width_of(text), text, .Ink)
+        }
+    }
+    v.decorative()
+}
+
+/// Reports when the keyboard comes to the control declared just before, and when it leaves.
+pub fn watch_focus<Msg>(mut v: ui.View<Msg>, on: |bool| -> Msg) {
+    v.on_input { move ev => match ev.kind { .Focus => .Send(on(true)), .Blur => .Send(on(false)), _ => .Pass } }
+}
+
+/// Distance between two lines of a paragraph.
+priv const LEADING: f32 = 16.0
+
+/// Words that break over several lines, `width` points wide. A word longer than a line is cut where it
+/// has to be. An empty text draws nothing.
+pub fn paragraph<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, tone: Tone) {
+    let lines = break_lines(text, std.num.max<u64>((std.num.max<f32>(width, 0.0) / CELL).to_u64(), 1))
+    if lines.len() == 0 { return }
+    surface(mut v, key, width, lines.len().to_f32() * LEADING) { mut v =>
+        for i in 0..lines.len() { say(mut v, 0.0, i.to_f32() * LEADING + 1.0, width_of(lines[i]), lines[i], tone) }
+        speak(mut v, text)
+    }
+}
+
+/// `text` in lines of at most `cols` cells: at line breaks, at spaces, and inside a word only when it
+/// doesn't fit in a line of its own. Lines without words at the end are dropped.
+priv fn break_lines(text: str, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\n") {
+        let row: str = ""
+        for word in part.split(" ") {
+            if word.len() == 0 { continue }
+            let need = std.text.str_width(word)
+            if row.len() > 0 && std.text.str_width(row) + 1 + need > cols { out.push(std.mem.take(mut row)) }
+            if row.len() > 0 { row.push(" ") }
+            let at: u64 = 0
+            while at < word.len() {
+                let next = std.text.next_grapheme(word, at)
+                let g = word[at..next]
+                if row.len() > 0 && std.text.str_width(row) + std.text.grapheme_width(g) > cols { out.push(std.mem.take(mut row)) }
+                row.push(g)
+                at = next
+            }
+        }
+        out.push(move row)
+    }
+    while out.len() > 0 && out[out.len() - 1].len() == 0 { let _ = out.pop() ?? "" }
+    out
+}
