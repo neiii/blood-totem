@@ -283,13 +283,18 @@ test "a press on the rail jumps there, and drags on from there" {
     assert s.rows.top > top && s.rows.top < top + 600.0
 }
 
-test "taking the thumb off its middle doesn't move it" {
+test "taking the thumb doesn't move it, only pulling does" {
     let s = many(500)
     let w = open(s)
     send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 4000.0 })
     let y = (painted(w, "rows")[painted(w, "rows").len() - 1]).at.y
     send(mut w, mut s, .Down { x: 596.0, y: HEAD + y + 2.0 })
     assert s.rows.top == 4000.0
+    assert has(w, "rows", W - 7.0, y, 5.0, 16.0, .Paper)
+    send(mut w, mut s, .Move { x: 610.0, y: HEAD + y + 2.0 })
+    assert std.f32.abs(s.rows.top - 4000.0) < 0.1
+    send(mut w, mut s, .Up { x: 610.0, y: HEAD + y + 2.0 })
+    assert has(w, "rows", W - 7.0, y, 5.0, 16.0, .Muted)
 }
 
 test "beside the scroll bar nothing is pressed" {
@@ -473,6 +478,16 @@ test "Shift with a click anywhere on a row ticks from the last row clicked" {
     assert s.did[3] == .Tick { first: 0, last: 2 }
 }
 
+test "with Shift a line ticks wherever it is clicked" {
+    let s = many(50)
+    s.lines = [.Item(0), .Item(1), .Item(2), .Head { name: "Side B", action: "ALL OFF" }, .Item(3)]
+    let w = open(s)
+    click(mut w, mut s, 200.0, y_of(0))
+    shift_click(mut w, mut s, 29.0, y_of(2))
+    for x in [200.0f32, 550.0] { shift_click(mut w, mut s, x, y_of(3) + 2.0) }
+    assert s.did == [totem.Change.Open(0), .Tick { first: 0, last: 2 }, .Tick { first: 2, last: 3 }, .Tick { first: 3, last: 3 }]
+}
+
 test "a range starts where its row went, and nowhere once the list is another" {
     let s = many(50)
     let w = open(s)
@@ -488,6 +503,10 @@ test "a range starts where its row went, and nowhere once the list is another" {
     click(mut w, mut s, 200.0, 10.0)
     shift_click(mut w, mut s, 12.0, y_of(6))
     assert s.did[5] == .Sort(2) && s.did[6] == .Tick { first: 6, last: 6 }
+    s.lines[0] = .Head { name: "Side A" }
+    click(mut w, mut s, 200.0, HEAD + 11.0)
+    shift_click(mut w, mut s, 12.0, y_of(9))
+    assert s.did[7] == .Fold(0) && s.did[8] == .Tick { first: 9, last: 9 }
 }
 
 test "holding X ticks once" {
@@ -541,6 +560,17 @@ test "Space does nothing where there is no lamp" {
         press(mut w, mut s, .Space)
         assert s.did == [totem.Change.Flip(0)]
     }
+}
+
+test "Space brings a line back into view before it presses its lamp" {
+    let s = many(500)
+    let w = open(s)
+    focus(mut w, mut s)
+    send(mut w, mut s, .Wheel { x: 200.0, y: 100.0, dy: 4000.0 })
+    press(mut w, mut s, .Space)
+    assert s.did.len() == 0 && s.rows.top == 0.0
+    press(mut w, mut s, .Space)
+    assert s.did == [totem.Change.Flip(0)]
 }
 
 test "a held key acts once, and shortcuts go to the app" {
@@ -650,6 +680,16 @@ test "arrows keep their column across a head and a short row" {
     press(mut w, mut s, .Down)
     press(mut w, mut s, .Up)
     assert s.rows.at == 1
+}
+
+test "after a switch the arrows start from the column the line is in" {
+    let s = many(50)
+    let w = open(s)
+    focus(mut w, mut s)
+    for _ in 0..4u64 { press(mut w, mut s, .Down) }
+    s.tiles = true
+    press(mut w, mut s, .Down)
+    assert s.rows.at == 7
 }
 
 test "a dragged tile lands beside the one it is dropped on" {
@@ -960,6 +1000,12 @@ test "pictures reach the window, and make room when it has none left" {
         let long: Vec<u8> = [255 for _ in 0..80_000u64]
         p.put(window, 2, long, 20_000, 1)
         assert !p.find(1).is_none() && p.find(2).is_none()
+        p.room = 1
+        p.put(window, 2, long, 20_000, 1)
+        assert !p.find(1).is_none()
+        p.put(window, 2, red, 1, 1)
+        assert p.find(1).is_none() && !p.find(2).is_none()
+        p.put(window, 1, red, 1, 1)
         // Someone else fills the window up.
         while !sh.upload_image(red, 1, 1).is_none() {}
         p.put(window, 3, red, 1, 1)

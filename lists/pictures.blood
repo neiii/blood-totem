@@ -42,7 +42,6 @@ pub fn Pictures.keep(mut p: Pictures, of: u64) -> bool {
 /// `ui.Window.host_handle`. A picture with too few pixels, or one the window refuses, isn't kept.
 pub fn Pictures.put(mut p: Pictures, window: u64, of: u64, rgba: [u8], w: u64, h: u64) needs { ui.WindowHost } {
     if p.room == 0 || w == 0 || h == 0 || rgba.len() / 4 / w < h { return }
-    while p.is_full(of) { if p.retire(of) is .Some(old) { release(window, old) } }
     let image = upload(window, p.find(of), rgba, w, h)
     if image.is_none() {
         // Either this picture won't do, or the app has filled the window with pictures of its own.
@@ -52,6 +51,8 @@ pub fn Pictures.put(mut p: Pictures, window: u64, of: u64, rgba: [u8], w: u64, h
         image = upload(window, p.find(of), rgba, w, h)
         if image.is_none() { return }
     }
+    // Only now that it is in does another one have to go.
+    while p.is_full(of) { if p.retire(of) is .Some(old) { release(window, old) } }
     p.hold(of, image)
 }
 

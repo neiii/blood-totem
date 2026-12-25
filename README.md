@@ -143,7 +143,7 @@ totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { w
 | --- | --- |
 | Arrows, Page Up and Down, Home, End | Move |
 | Enter | Open a line, or fold a group |
-| Space | Press its lamp |
+| Space | Press its lamp. On a group, all of them |
 | X, or the box | Tick it |
 | Shift with X, or with a click anywhere on a line | Tick everything from the line clicked or ticked last |
 | Drag, or Alt with an arrow | Move the line, if `drags` is on |
