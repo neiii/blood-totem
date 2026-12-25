@@ -16,10 +16,19 @@
 namespace totem
 
 /// The controls inside a dialog or a menu, in order.
-pub struct Stops { pub ids: Vec<ui.Id>, frame: ui.Id, menu: bool }
+pub struct Stops {
+    pub ids: Vec<ui.Id>
+    frame: ui.Id
+    menu: bool
+    /// Some are in a scroll area, where `ui` only sends the keyboard to what is in view.
+    scrolls: bool
+}
 
 /// Lets the keyboard walk the stops: Tab in both, and in a menu also the arrows, Home and End. `on` gets
 /// the id to hand to `cmds.focus`. Call it right after the piece, in the same group.
+///
+/// Around a scroll area Tab is left to `ui`, which skips what is out of view. It still stays inside, but
+/// also stops at the ground around a dialog, where Enter closes it.
 pub fn Stops.keys<Msg>(s: Stops, mut v: ui.View<Msg>, on: |ui.Id| -> Msg) {
     let n = s.ids.len()
     if n == 0 { return }
@@ -29,8 +38,10 @@ pub fn Stops.keys<Msg>(s: Stops, mut v: ui.View<Msg>, on: |ui.Id| -> Msg) {
         let owner = if i < n { s.ids[i] } else { ui.Id.none() }
         let next = if i < n { s.ids[(i + 1) % n] } else { s.ids[0] }
         let back = if i < n { s.ids[(i + n - 1) % n] } else { s.ids[n - 1] }
-        bind(mut v, s.frame, owner, .Tab, ui.Mods {}, on(next))
-        bind(mut v, s.frame, owner, .Tab, shift, on(back))
+        if !s.scrolls {
+            bind(mut v, s.frame, owner, .Tab, ui.Mods {}, on(next))
+            bind(mut v, s.frame, owner, .Tab, shift, on(back))
+        }
         if !s.menu { continue }
         bind(mut v, s.frame, owner, .Down, ui.Mods {}, on(next))
         bind(mut v, s.frame, owner, .Up, ui.Mods {}, on(back))
@@ -55,15 +66,26 @@ priv fn bind_to<Msg>(mut v: ui.View<Msg>, scope: ui.Id, owner: ui.Id, key: ui.Ke
     v.decl.keys.push(ui.engine.KeyBind { key, mods, msg, id, scope: if own { owner } else { scope }, owner })
 }
 
-/// The controls declared from node `first` on.
-priv fn stops_from<Msg>(v: ui.View<Msg>, first: u64) -> Vec<ui.Id> {
+/// The controls declared from node `first` on, in a dialog or menu at `frame`.
+priv fn stops_from<Msg>(v: ui.View<Msg>, first: u64, frame: ui.Id, menu: bool) -> Stops {
     let out: Vec<ui.Id> = []
+    let scrolls = false
     for i in first..v.decl.len() {
+        if v.decl.kind[i] is .Scroll { scrolls = true }
         let takes = v.decl.kind[i] is .Button || v.decl.msg[i] is .Some(_)
         if !takes { for m in v.decl.marks { if m.input_handler && m.node.to_u64() == i { takes = true } } }
         if takes { out.push(v.decl.id[i]) }
     }
-    out
+    Stops { ids: move out, frame, menu, scrolls }
+}
+
+/// Moves a menu up as far as it has to be to end inside the window. `frame` is its node, `seat` the one
+/// that places it. Lines without a fixed height don't count.
+priv fn lift<Msg>(mut v: ui.View<Msg>, seat: u64, frame: u64, room: f32) {
+    let high: f32 = 2.0
+    for i in frame + 1..v.decl.len() { if v.decl.parent[i].to_u64() == frame && v.decl.h[i] is .Fixed { pt } { high += pt } }
+    let pad = v.decl.pad[seat]
+    v.decl.pad[seat] = ui.Insets { top: std.num.max<f32>(std.num.min<f32>(pad.top, std.f32.floor(room - high)), 0.0), ..pad }
 }
 
 /// The clear ground that covers the window and sends `away` when it is pressed.
@@ -92,7 +114,11 @@ pub fn entry_of(at: ui.Id, key: str) -> ui.Id { focus_of(at.child("place").child
 
 /// A question over the whole window, `width` points wide. Escape and a press outside send `away`; with
 /// `.None`, only an answer closes it. Enter presses the `Default` action among the `answers`, unless
-/// the keyboard is on another answer.
+/// the keyboard is on another answer, or on something with a use for Enter of its own, such as a
+/// `text_input` or a `table`.
+///
+/// It is as tall as what is in it, so put a long body into a `v.scroll` of a fixed height, and keep the
+/// answers short enough for one line.
 ///
 /// Draw it last, as a child of a group that starts at the window's corner. See the top of this file for
 /// moving the keyboard into it and back.
@@ -129,11 +155,11 @@ pub fn dialog<Msg: std.Clone>(
     answers(mut v)
     v.end(move row)
     enter_keys(mut v, at, from)
-    let ids = stops_from(v, first)
+    let stops = stops_from(v, first, at, false)
     v.end(move frame)
     v.end(move seat)
     v.end(move whole)
-    Stops { ids: move ids, frame: at, menu: false }
+    stops
 }
 
 /// Ground and edge of a dialog or a menu. It keeps presses from reaching what is behind.
@@ -171,7 +197,8 @@ priv fn is_default<Msg>(v: ui.View<Msg>, i: u64) -> bool {
     v.decl.find(v.decl.id[seat.to_u64()].child(DEFAULT)) is .Some(_)
 }
 
-/// A box of `entry` lines with its top left corner at `x`, `y` in the window. Escape and a press outside
+/// A box of `entry` lines with its top left corner at `x`, `y` in the window, or as near to it as the
+/// window has room. Escape and a press outside
 /// send `away`. Draw it like a `dialog`, and call `Stops.keys` on the result, or the arrows do nothing.
 @inline
 pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, width: f32, move away: Msg, body: |mut ui.View<Msg>| -> ()) -> Stops {
@@ -182,16 +209,18 @@ pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, width
     let whole = v.open_stack(key, ui.Box { w: .Fixed(vw), h: .Fixed(vh), style: ground })
     v.key(.Escape, ui.Mods {}, away.clone())
     outside(mut v, move away)
+    let placed = v.decl.len()
     let seat = v.open_col("place", ui.Box { w: .Hug, pad: ui.Insets { left, top: std.f32.round(y), right: 0.0, bottom: 0.0 } })
     let edge = window_frame(mut v)
     let frame = v.open_col("frame", ui.Box { w: .Fixed(width), style: edge })
     let first = v.decl.len()
     body(mut v)
-    let ids = stops_from(v, first)
+    let stops = stops_from(v, first, at, true)
+    lift(mut v, placed, first - 1, vh)
     v.end(move frame)
     v.end(move seat)
     v.end(move whole)
-    Stops { ids: move ids, frame: at, menu: true }
+    stops
 }
 
 @derive(Eq, Show)
@@ -262,7 +291,8 @@ priv fn notice_text<Msg>(mut v: ui.View<Msg>, text: str) {
 pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, text: str) {
     let w = width_of(text) + 11.0
     let style = v.style(ui.Style { overlay: true, blocks_input: false })
-    let pad = ui.Insets { left: std.num.max<f32>(std.f32.round(x - w / 2.0), 0.0), top: std.f32.round(y), right: 0.0, bottom: 0.0 }
+    let left = std.num.max<f32>(std.num.min<f32>(std.f32.round(x - w / 2.0), std.f32.floor(v.vp().w - w)), 0.0)
+    let pad = ui.Insets { left, top: std.f32.round(y), right: 0.0, bottom: 0.0 }
     v.stack(key, ui.Box { w: .Hug, h: .Hug, style, pad }) { mut v =>
         surface(mut v, "paper", w, 17.0) { mut v =>
             px(mut v, 0.0, 0.0, w, 17.0, .Paper)
@@ -272,7 +302,8 @@ pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, text: str) {
     v.decorative()
 }
 
-/// Reports when the keyboard comes to the control declared just before, and when it leaves.
+/// Reports when the keyboard comes to the `ui` control declared just before, such as a `v.button_box`, and
+/// when it leaves. The kit's own parts are groups around their control, so it does nothing after those.
 pub fn watch_focus<Msg>(mut v: ui.View<Msg>, on: |bool| -> Msg) {
     v.on_input { move ev => match ev.kind { .Focus => .Send(on(true)), .Blur => .Send(on(false)), _ => .Pass } }
 }

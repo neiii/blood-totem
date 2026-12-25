@@ -87,9 +87,10 @@ pub fn tabs<Msg>(mut v: ui.View<Msg>, key: str, names: [str], selected: u64, on:
         for i in 0..n {
             word(mut v, i, names[i], i == selected, false, on(i)) { mut v =>
                 v.on_input { move ev =>
+                    // Without a choice yet, the arrows come in from the ends.
                     let to: u64 = match plain_key(ev) {
                         .Some(.Left) => if selected > 0 { std.num.min<u64>(selected, n) - 1 } else { 0 }
-                        .Some(.Right) => std.num.min<u64>(selected + 1, n - 1)
+                        .Some(.Right) => if selected < n { std.num.min<u64>(selected + 1, n - 1) } else { 0 }
                         .Some(.Home) => 0
                         .Some(.End) => n - 1
                         _ => return .Pass

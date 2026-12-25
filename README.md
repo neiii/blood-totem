@@ -196,7 +196,7 @@ stops.keys(mut v) { id => .Go(id) }
 | `entry_of(at, key)` | An entry of a menu |
 | `tab_of(at, i)` | One of the `tabs` |
 
-`Stops.keys` keeps Tab going round inside, and lets the arrows, Home and End walk a menu. Escape and a press outside close both. In a dialog, Enter presses the `Default` answer, unless the keyboard is on another answer. `watch_focus` tells you when the keyboard is on a control, so that a `hint` can show for it too. [`gallery/desk.blood`](gallery/desk.blood) has all of it in use.
+`Stops.keys` keeps Tab going round inside, and lets the arrows, Home and End walk a menu. Escape and a press outside close both. In a dialog, Enter presses the `Default` answer, unless the keyboard is on another answer or in something that uses Enter itself, such as a `text_input`. `watch_focus` tells you when the keyboard is on a `ui` control of your own, such as a `v.button_box` with a picture, so that a `hint` can show for it too. [`gallery/desk.blood`](gallery/desk.blood) has all of it in use.
 
 `Label.even` puts a label's letters on whole points, for displays that aren't Retina.
 

@@ -72,6 +72,9 @@ struct State {
     away: bool = true
     chosen: bool = true
     asks_name: bool = false
+    /// Whether its body is a scroll area with ten boxes, and whether it has a `text_input`.
+    long: bool = false
+    writes: bool = false
     /// Whether the app hands `Stops` its messages.
     wired: bool = true
     more: bool = false
@@ -119,9 +122,15 @@ fn question(s: State, mut v: ui.View<Msg>) {
         totem.action(mut v, "keep", "KEEP", totem.Action { weight: if s.chosen { .Default } else { .Normal } }, .Keep)
     }) { mut v =>
         totem.tick(mut v, "all", "ALL COPIES", s.on, .Tick)
+        if s.long { ten(mut v) }
+        if s.writes { totem.text_input(mut v, "write", "Write", s.text, totem.TextInput {}) { move d => if d.submitted { .Pick(9) } else { .Named(d.focused) } } }
         if s.asks_name { totem.search(mut v, "name", "Name", s.text, 200.0) { move t => .Find(move t) } }
     }
     if s.wired { stops.keys(mut v) { id => .Go(id) } }
+}
+
+fn ten(mut v: ui.View<Msg>) {
+    v.scroll("long", ui.Box { h: .Fixed(60.0) }) { mut v => for i in 0..10u64 { totem.tick(mut v, "t$i", "T", false, .Tick) } }
 }
 
 fn choices(s: State, mut v: ui.View<Msg>) {
@@ -328,6 +337,30 @@ test "Tab never leaves a dialog whose stops the app didn't wire" {
     assert s.did == ["close"]
 }
 
+test "Tab reaches the answers past a body that scrolls, and stays inside" {
+    for away in [true, false] {
+        let s = State { long: true, away }
+        let w = asked(mut s)
+        let seen: Vec<ui.Id> = []
+        for _ in 0..16u64 {
+            press(mut w, mut s, .Tab)
+            assert !w.focused().is_none() && w.focused() != totem.focus_of(page("delete"))
+            seen.push(w.focused())
+        }
+        let first = totem.focus_of(totem.body_of(ask()).child("long").child("t0"))
+        for id in [all_copies(), first, answer("erase"), answer("keep")] { assert seen.contains(id) }
+        for _ in 0..16u64 { back_tab(mut w, mut s); assert !w.focused().is_none() }
+    }
+}
+
+test "Enter in a dialog's text input submits it" {
+    let s = State { writes: true }
+    let w = asked(mut s)
+    focus(mut w, mut s, totem.body_of(ask()).child("write").child("field").child("input"))
+    press(mut w, mut s, .Enter)
+    assert s.did == ["pick 9"]
+}
+
 test "a search field in a dialog clears before Escape closes it" {
     let s = State { asks_name: true, text: "slow" }
     let w = asked(mut s)
@@ -360,6 +393,8 @@ test "arrows walk a menu past a disabled entry, and round its ends" {
     assert w.focused() == item("a")
     press(mut w, mut s, .Tab)
     assert w.focused() == item("c")
+    back_tab(mut w, mut s)
+    assert w.focused() == item("a")
     focus(mut w, mut s, ui.Id.none())
     press(mut w, mut s, .Down)
     assert w.focused() == item("a")
@@ -437,6 +472,16 @@ test "a disabled action does nothing and is no Tab stop" {
     assert w.focused() == totem.focus_of(page("tick"))
 }
 
+test "tabs without a choice yet take the arrows from the ends" {
+    for (k, to) in [(ui.KeyIn.Right, "tab 0"), (.Left, "tab 2")] {
+        let s = State { show: .Parts, tab: std.u64.MAX }
+        let w = open(s)
+        focus(mut w, mut s, totem.tab_of(page("tabs"), 1))
+        press(mut w, mut s, k)
+        assert s.did == [to.clone()]
+    }
+}
+
 test "tabs move with the arrows and stop at both ends" {
     let s = State { show: .Parts }
     let w = open(s)
@@ -487,8 +532,16 @@ test "search types, and clears with its cross and with Escape" {
 test "a hint can follow the keyboard" {
     let s = State { show: .Parts }
     let w = open(s)
+    let paper = page("hint").child("paper")
+    assert w.slab.v.decl.find(paper) is .None
     focus(mut w, mut s, page("picture"))
     assert s.named
+    // Centred on 40, with its letters.
+    let .Some(node) = w.slab.v.decl.find(paper) else { assert false; return }
+    let at = w.slab.shown.presented[node.to_u64()]
+    let .Some(hint) = w.slab.v.decl.find(page("hint")) else { assert false; return }
+    assert at.x == 19.0 && at.w == 43.0 && at.y == w.slab.shown.presented[hint.to_u64()].y
+    assert letters(w, node) == "Play"
     press(mut w, mut s, .Space)
     assert s.did == ["keep"]
     focus(mut w, mut s, totem.focus_of(page("go")))
@@ -511,6 +564,22 @@ fn lines(text: str, room: f32) -> (str, f32) {
     }
     let .Some(node) = w.slab.v.decl.find(page("words")) else { return (out, -1.0) }
     (out, w.slab.shown.presented[node.to_u64()].h)
+}
+
+/// The letters a node painted.
+fn letters<Msg>(w: ui.Scene<Msg>, node: u32) -> str {
+    let out: str = ""
+    for p in w.slab.v.decl.paint_texts {
+        let from = p.byte_off.to_u64()
+        if p.node == node { out.push(std.text.from_utf8_slice(w.slab.v.decl.bytes[from..from + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" }) }
+    }
+    out
+}
+
+test "a paragraph is read out in one piece" {
+    let s = State { show: .Words, words: "one two three four" }
+    let w = open(s)
+    assert says(w, page("words").child("text")) == "one two three four, text"
 }
 
 test "a paragraph breaks at spaces and at line breaks" {
@@ -615,4 +684,91 @@ test "titles are two and three times as large as other text, and are read out" {
         for p in w.slab.v.decl.paint_texts { if p.node == node { found = p.size_pt == size } }
         assert found && w.a11y.speak(root().child(key).child("text")) == "Tide, text"
     }
+}
+
+fn low_menu(y: f32, mut v: ui.View<Quiet>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => five(y, mut v) }
+}
+
+fn five(y: f32, mut v: ui.View<Quiet>) {
+    let _stops = totem.menu(mut v, "more", 0.0, y, 120.0, .Never) { mut v =>
+        for i in 0..5u64 { totem.entry(mut v, "e$i", "E", 118.0, totem.Entry {}, .Never) }
+    }
+}
+
+test "a menu near the bottom moves up, and one taller than the window starts at its top" {
+    for (y, vh, top) in [(20.0f32, 200.0f32, 20.0f32), (190.0, 200.0, 103.0), (30.0, 60.0, 0.0)] {
+        let w = ui.Scene.open<Quiet>(256, 300.0, vh)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(y, mut sh, ui.OutlineText {}, low_menu)
+        let .Some(node) = w.slab.v.decl.find(more().child("place").child("frame")) else { assert false; return }
+        assert w.slab.shown.presented[node.to_u64()].y == top && w.slab.shown.presented[node.to_u64()].h == 97.0
+    }
+}
+
+// Ink
+
+fn inked(_s: u8, mut v: ui.View<Quiet>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.action(mut v, "red", "ERASE", totem.Action { weight: .Danger }, .Never)
+        totem.action(mut v, "pink", "PLAY", totem.Action {}, .Never)
+        totem.action(mut v, "off", "ERASE", totem.Action { weight: .Danger, disabled: true }, .Never)
+        totem.entry(mut v, "line", "E", 100.0, totem.Entry { danger: true, note: "N" }, .Never)
+        totem.card(mut v, "faded", "A", "B", totem.Card { faded: true }, .Never) { mut _v => () }
+        totem.search(mut v, "find", "Find", "x", 100.0) { move _t => .Never }
+        totem.hint(mut v, "hint", 295.0, 0.0, "Right")
+        totem.ties(mut v, "ties", 50.0, 50.0, [totem.Tie { card: totem.Point { x: 5.0, y: 5.0 }, to: totem.Point { x: 40.0, y: 30.0 }, lit: true }, totem.Tie { card: totem.Point { x: 45.0, y: 5.0 }, to: totem.Point { x: 9.0, y: 40.0 } }])
+    }
+}
+
+/// The colour of the letters a node painted, as `"$letters r.g.b"`.
+fn hue(w: ui.Scene<Quiet>, id: ui.Id) -> str {
+    let .Some(node) = w.slab.v.decl.find(id) else { return "no node" }
+    for p in w.slab.v.decl.paint_texts { if p.node == node && p.rgb != [0u8, 0, 0] { return "${letters(w, node)} ${p.rgb[0]}.${p.rgb[1]}.${p.rgb[2]}" } }
+    "no letters"
+}
+
+test "red is for deleting, and what is off or faded is quieter" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let r = root()
+    assert hue(w, r.child("red").child("idle")) == "[ERASE] 255.92.92"
+    assert hue(w, r.child("pink").child("idle")) == "[PLAY] 240.140.204"
+    assert hue(w, r.child("off").child("idle")) == "[ERASE] 116.44.46"
+    assert hue(w, r.child("line").child("words")) == "EN 255.92.92"
+    let bar = r.child("faded").child("press").child("idle")
+    let .Some(node) = w.slab.v.decl.find(bar) else { assert false; return }
+    let found = false
+    for p in w.slab.v.decl.paints { if p.node == node { found = p.mark.fill == totem.Tone.Muted.color() } }
+    assert found
+}
+
+test "a hint stays inside the window, and a search field leaves room for its cross" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let .Some(paper) = w.slab.v.decl.find(root().child("hint").child("paper")) else { assert false; return }
+    let at = w.slab.shown.presented[paper.to_u64()]
+    assert at.x + at.w == 300.0
+    // What is under it can still be pressed.
+    let .Some(hint) = w.slab.v.decl.find(root().child("hint")) else { assert false; return }
+    assert !w.slab.v.decl.styles[w.slab.v.decl.style[hint.to_u64()].to_u64()].blocks_input
+    let .Some(field) = w.slab.v.decl.find(totem.focus_of(root().child("find"))) else { assert false; return }
+    let .Some(cross) = w.slab.v.decl.find(root().child("find").child("clear").child("cross")) else { assert false; return }
+    let (f, c) = (w.slab.shown.presented[field.to_u64()], w.slab.shown.presented[cross.to_u64()])
+    assert f.x + f.w - w.slab.v.decl.styles[w.slab.v.decl.style[field.to_u64()].to_u64()].pad.right <= c.x
+}
+
+test "a tie leaves its card straight and ends on its point, brighter when lit" {
+    let w = ui.Scene.open<Quiet>(256, 300.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, inked)
+    let all = w.slab.v.decl.strokes.view_of()
+    assert all.len() == 8
+    let ends = [std.simd.f32x4.to_array(l.end_w) for l in all]
+    // To the right, and to the left.
+    assert (ends[0][0], ends[0][1]) == (21.0, 5.0) && (ends[1][0], ends[1][1]) == (40.0, 30.0)
+    assert (ends[4][0], ends[4][1]) == (29.0, 5.0) && (ends[5][0], ends[5][1]) == (9.0, 40.0)
+    assert std.simd.f16x4.to_array(all[0].ink)[0] > std.simd.f16x4.to_array(all[4].ink)[0]
 }
