@@ -1,6 +1,6 @@
 # TOTEMui for Blood
 
-Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Signals (inputs), 31 Readouts (outputs), 2 long lists and 15 window parts, drawn with Blood's own `ui` package.
+Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 15 Signals (inputs), 32 Readouts (outputs), 2 long lists and 19 window parts, drawn with Blood's own `ui` package.
 
 **[TOTEMui](https://github.com/iltimasd/totemui) is the work of Iltimas Doha**, who created the concept, design and components for Svelte 5. This is an unofficial community port.
 
@@ -90,11 +90,11 @@ Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](
 
 ## Components
 
-![All 61 components on one sheet, grouped into lists, windows, signals, level and state, time, plots and text](assets/gallery.png)
+![All 68 components on one sheet, grouped into lists, windows, signals, level and state, time, plots and text](assets/gallery.png)
 
 `blood show totem.Fader` prints a component's options, and `blood map 'totem.*' --sig` lists the whole API.
 
-### Signals · 13
+### Signals · 15
 
 | Signal | Input |
 | --- | --- |
@@ -105,19 +105,21 @@ Run it from the repository's root so it finds the fonts. [`gallery/main.blood`](
 | `range_selector` | Set the start and end of an interval |
 | `xy_pad` | Move a point on two axes |
 | `selector` | Pick one option from a few |
+| `radio_cards` | Pick one from a few cards with a picture |
 | `option_row` | Toggle a row's selection |
 | `switch` | Turn a setting on or off |
 | `button` | Fire an action |
 | `trigger_pad` | Capture a hit and its release |
 | `transport` | Send playback commands |
+| `play_button` | Play or stop one thing |
 | `text_input` | Edit a line of text |
 
-### Readouts · 31
+### Readouts · 32
 
 | Group | Readouts |
 | --- | --- |
 | Level and state | `meter` `scale` `marker` `blip` `state_lamp` `live` `delta` `counter` `binding` `face_keys` |
-| Time | `time` `time_axis` `playhead` `event_lanes` `sparkline` |
+| Time | `time` `time_axis` `playhead` `event_lanes` `sparkline` `waveform` |
 | Plots | `grid` `movement_trail` `scope` `idea_wheel` |
 | Text | `label` `value` `chip` `status` `callout` `data_tag` `frequency_tag` `wheel_slot` `header` `panel` `controls` `chat_output` |
 
@@ -156,7 +158,7 @@ totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { w
 
 `Pictures` uploads the pictures for `tiles` and drops the ones unseen for longest. Cut each one to `Tiles.picture` times the display's scale. [`gallery/library.blood`](gallery/library.blood) has all of it in use.
 
-### Windows · 15
+### Windows · 19
 
 | Part | What it is |
 | --- | --- |
@@ -167,7 +169,10 @@ totem.table(mut v, "tapes", "Tapes", s.rows, s.lines, s.columns, totem.Table { w
 | `title` | A heading at 22 or 33 points |
 | `dialog` | A question over the whole window |
 | `menu` `entry` | A box of choices, and one line of it |
-| `notice` | One line across the window that says what happened |
+| `notice` | One line across the window that says what happened, from a quiet one to solid red |
+| `toasts` | News in the corner, up to three at once |
+| `slab` | A striped red block for the one thing that stops everything else |
+| `tab_bar` `tab_list` | Tabs that close and move, and a menu with all of them |
 | `hint` | The name of a picture, on paper |
 | `paragraph` | Words that break over several lines |
 | `card` `ties` | A card that floats over a picture, and the lines that tie cards to points on it |
@@ -200,9 +205,81 @@ stops.keys(mut v) { id => .Go(id) }
 
 `Stops.keys` keeps Tab going round inside, and lets the arrows, Home and End walk a menu. In a scroll area, the keyboard only reaches what is in view. Escape and a press outside close both. In a dialog, Enter presses the `Default` answer, unless the keyboard is on another answer or in a `text_input` or a `table`. A button in the body is pressed with Space. `watch_focus` tells you when the keyboard is on a `ui` control of your own, such as a `v.button_box` with a picture, so that a `hint` can show for it too. [`gallery/desk.blood`](gallery/desk.blood) has all of it in use.
 
+### Tabs that close
+
+`tabs` is for the fixed sections of a window. `tab_bar` is for what someone opened. Keep a `TabBar` in your state, and give every tab a number that stays with it:
+
+```blood
+// draw
+totem.tab_bar(mut v, "tabs", "Open tapes", s.bar, s.tabs, s.open, 700.0) { e => .Tabs(e) }
+totem.tab_list(mut v, "all", s.bar, s.tabs, s.open, 400.0, 40.0, 300.0) { e => .Tabs(e) }
+```
+
+```blood
+// on
+.Tabs(e) => {
+    match s.bar.apply(e) {
+        .Open(id) => s.open = .Some(id)
+        .Close(id) => {
+            if s.open == .Some(id) { s.open = totem.tab_after(s.tabs, id) }
+            s.tabs.retain { t => t.id != id }
+        }
+        …
+    }
+    s.bar.follow(ui.key("root").child("tabs"), ui.key("root").child("all"), mut cmds) { e => .Tabs(e) }
+}
+```
+
+| Input | Does |
+| --- | --- |
+| Click, or Enter | Open a tab |
+| Its cross, a middle click, or Delete | Close it |
+| Drag, or Alt with Left or Right | Move it |
+| Left, Right, Home, End | Go to a tab without opening it |
+| The button with the number, or Down | Open the list of all tabs |
+
+The list is a menu, so draw it last. In Blood 0.0.22 the windows of `ui` only pass on left clicks. The middle click is ready for when they send it.
+
+On a Mac, Cmd+W closes the window. Open it with `ui.SurfaceMode.Standard { tabbed: true }` to use the key for tabs.
+
+### Toasts
+
+Keep a `Toasts` in your state, draw it last, and call `follow` after every `show` and `apply`:
+
+```blood
+let _ = s.toasts.show(totem.Toast { kind: .Bad, head: "NOT SAVED", title: "Slow Tide", buttons: ["TRY AGAIN"], about: tape })
+s.toasts.follow(ui.key("root").child("news"), mut cmds) { e => .Toasts(e) }
+```
+
+A `Done` toast goes after six seconds, or two seconds after the pointer and the keyboard have left it. All others stay until someone closes them. News `about` the same thing takes the place of the old. `Toasts.news` has the words of new ones for `ui.Window.a11y_announce`. New toasts slide in. For someone who asked for less motion, call `scene.prefer(.Reduced)`: `ui` doesn't read that setting by itself.
+
 `Label.even` puts a label's letters on whole points, for displays that aren't Retina.
 
-To draw instruments of your own in the same style, start with `surface`, `px`, `ink`, `sprite` and `mark`.
+To draw instruments of your own in the same style, start with `surface`, `px`, `ink`, `sprite` and `mark`. Letters on top of a coloured area go through `ink_on`.
+
+## Themes
+
+![The same sheet in the light set](assets/gallery-day.png)
+
+An app can change its colours while it runs. Call `use_theme` first in `draw`, before any `v.style`:
+
+```blood
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = if s.day { totem.Theme.day() } else { totem.Theme {} }
+    totem.use_theme(mut v, theme)
+    let root = v.style(theme.backdrop(24.0))
+    …
+}
+```
+
+`Theme {}` is the kit's own black set, and `Theme.day()` a light one. Every field has a default, so a set of your own names only what it changes. Without `use_theme` nothing changes.
+
+Each ink is a `Shade` of three colours: `fill` for areas, `text` for letters in that ink, and `on` for letters on top of the area. Some inks name a job, such as `Main` for the button that Enter presses and `Chosen` for an open row.
+
+- `Tone.color` can't know the theme, and always gives the kit's own colour. Ask `fill_of`, `text_of` or `on_of` instead.
+- A `v.memo` around the kit's parts needs the theme among its inputs, or it keeps the old colours.
+- For a light set, call `sh.set_theme(theme.window())` too, or the title bar stays dark.
+- A window has one theme at a time.
 
 ## Coming from Svelte
 
@@ -213,7 +290,7 @@ To draw instruments of your own in the same style, start with `surface`, `px`, `
 | `oncommit={save}` | `if s.gain.apply(e) { … }` |
 | `om={{ label: true, scale: true }}` | `totem.Fader { label: true, scale: true }` |
 | Region snippets | `ui` rows and columns around the component |
-| CSS variables | Fixed colors, in `Tone` |
+| CSS variables | A `Theme`, with `use_theme` |
 
 Trigger pads don't report pressure, because `ui` doesn't deliver it.
 
@@ -231,13 +308,13 @@ blood run --release totem.gallery.speed.main
 
 The last one times the long lists with 10,000 lines, without opening a window. It fails if preparing a frame takes 1 ms or more at the median.
 
-Three files are generated. Edit the scripts, not the output:
+Four files are generated. Edit the scripts, not the output:
 
 | Output | Script |
 | --- | --- |
 | `art.blood`, from the original's SVGs | [`tools/art.py`](tools/art.py) |
 | `DepartureMono-Tracked.otf`, for text fields and lists | [`tools/tracked.py`](tools/tracked.py) |
-| `assets/gallery.png` | `blood run totem.gallery.sheet.main`, from [`gallery/sheet.blood`](gallery/sheet.blood) |
+| `assets/gallery.png` and `assets/gallery-day.png` | `blood run totem.gallery.sheet.main`, from [`gallery/sheet.blood`](gallery/sheet.blood) |
 
 ## Credits and license
 

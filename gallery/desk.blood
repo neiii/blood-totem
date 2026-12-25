@@ -57,11 +57,12 @@ fn asking() -> ui.Id { ui.key("window").child("ask") }
 fn choosing() -> ui.Id { ui.key("window").child("more") }
 fn on_desk(row: str, cell: str) -> ui.Id { ui.key("window").child("page").child("root").child("desk").child(row).child(cell) }
 
-/// Two low rows. The first one belongs to the Mac's window buttons, so nothing to press stands in it
+/// Two low rows, and the open tapes as tabs. The first one belongs to the Mac's window buttons, so nothing to press stands in it
 /// but the answers to a notice. A notice takes the place of the name, so the page never jumps.
 fn bar(s: State, mut v: ui.View<Msg>) {
     let wide = v.width()
-    let panel = v.style(ui.Style { bg: .Some(totem.Tone.Panel.color()) })
+    let ground = totem.fill_of(v, .Panel)
+    let panel = v.style(ui.Style { bg: .Some(ground) })
     v.col("bar", ui.Box {}) { mut v =>
         v.stack("strip", ui.Box { h: .Fixed(ROW) }) { mut v =>
             v.col("ground", ui.Box {}) { mut v =>
@@ -75,13 +76,15 @@ fn bar(s: State, mut v: ui.View<Msg>) {
         v.row("line", ui.Box { h: .Fixed(ROW - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
             totem.surface(mut v, "tag", TAG_W, 17.0) { mut v =>
                 totem.px(mut v, 0.0, 0.0, TAG_W, 17.0, .Paper)
-                totem.ink(mut v, 4.0, 3.0, "TOTEM", .Ink)
+                totem.ink_on(mut v, 4.0, 3.0, "TOTEM", .Paper)
             }
             totem.action(mut v, "more", "MORE", totem.Action {}, .Desk(.More(true)))
             totem.action(mut v, "ask", "CLEAR TRAIL", totem.Action { weight: .Danger, disabled: s.trail.len() == 0 }, .Desk(.Ask))
+            totem.action(mut v, "look", if s.reels.day { "BLACK" } else { "DAY" }, totem.Action {}, .Reel(.Look(if s.reels.day { 0 } else { 1 })))
             v.col("gap", ui.Box { h: .Fixed(1.0) }) { mut _v => () }
-            quiet(mut v, "status", if wide < 760.0 { "61 PARTS" } else { "61 PARTS / ${SPEEDS[s.desk.speed]} / SIM ${s.hits}" })
+            quiet(mut v, "status", if wide < 760.0 { "68 PARTS" } else { "68 PARTS / ${SPEEDS[s.desk.speed]} / SIM ${s.hits}" })
         }
+        tab_row(s, wide, mut v)
         rule(mut v)
     }
 }
@@ -101,7 +104,8 @@ fn news(text: str, wide: f32, mut v: ui.View<Msg>) {
 fn quiet(mut v: ui.View<Msg>, key: str, text: str) { totem.label(mut v, key, text, totem.Label { tone: .Muted, even: true }) }
 
 fn rule(mut v: ui.View<Msg>) {
-    let line = v.style(ui.Style { bg: .Some(totem.Tone.Line.color()) })
+    let ink = totem.fill_of(v, .Line)
+    let line = v.style(ui.Style { bg: .Some(ink) })
     v.col("rule", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => () }
 }
 
@@ -163,9 +167,10 @@ fn desk(d: Desk, mut v: ui.View<Msg>) {
 /// Two pictures without words. Each shows its name under the pointer, and while the keyboard is on it.
 fn pictures(d: Desk, mut v: ui.View<Msg>) {
     v.stack("pictures", ui.Box { w: .Fixed(110.0), h: .Fixed(50.0) }) { mut v =>
+        let (panel, lift, line, ring) = (totem.fill_of(v, .Panel), totem.fill_of(v, .Lift), totem.fill_of(v, .Line), totem.text_of(v, .Blue))
         let edge = v.style(ui.Style {
-            bg: .Some(totem.Tone.Panel.color()), border_w: 1.0, border: .Some(totem.Tone.Line.color()), pressed_border: .Some(totem.Tone.Blue.color())
-            hover_bg: .Some(totem.Tone.Lift.color()), pressed_bg: .Some(totem.Tone.Lift.color()), font: ui.Font.sized(0.0, 0)
+            bg: .Some(panel), border_w: 1.0, border: .Some(line), pressed_border: .Some(ring)
+            hover_bg: .Some(lift), pressed_bg: .Some(lift), font: ui.Font.sized(0.0, 0)
         })
         let names: [str; 2] = ["Play", "Record"]
         for i in 0..2u64 {

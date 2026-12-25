@@ -144,3 +144,64 @@ test "the gallery's bar keeps clear of the Mac's window buttons, and a notice do
         assert ok.x + ok.w <= wide
     }
 }
+
+fn send(mut w: ui.Scene<totem.gallery.Msg>, mut s: totem.gallery.State, ev: ui.Input) {
+    w.input_with(mut s, ev, totem.gallery.draw, totem.gallery.on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+}
+
+fn opened(s: totem.gallery.State) -> ui.Scene<totem.gallery.Msg> {
+    let w = ui.Scene.open<totem.gallery.Msg>(4096, 1180.0, 2800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    w
+}
+
+test "a tape from the shelf opens in a tab of its own, once" {
+    let s = totem.gallery.State.demo()
+    let w = opened(s)
+    let shelf = ui.key("window").child("page").child("root").child("TABLE").child("shelf").child("body")
+    send(mut w, mut s, .Focus { id: shelf })
+    for _ in 0..8u64 { send(mut w, mut s, .Key { key: .Down, mods: ui.Mods {} }) }
+    send(mut w, mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    assert s.reels.tabs.len() == 7 && s.reels.open == .Some(8)
+    // Closing its row leaves the tab, and opening it again goes back to it.
+    send(mut w, mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    s.reels.open = .Some(0)
+    send(mut w, mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    assert s.reels.tabs.len() == 7 && s.reels.open == .Some(8)
+}
+
+test "the gallery's tabs close and move, and the page stays where it is without any" {
+    let s = totem.gallery.State.demo()
+    let w = opened(s)
+    let bar = ui.key("window").child("page").child("bar").child("tabs").child("open").child("strip")
+    let page = place_of(w, ui.key("window").child("page").child("root")).y
+    send(mut w, mut s, .Focus { id: bar })
+    send(mut w, mut s, .Key { key: .Right, mods: ui.Mods { opt: true } })
+    assert s.reels.tabs[0].id == 1 && s.reels.tabs[1].id == 0
+    send(mut w, mut s, .Key { key: .Down, mods: ui.Mods {} })
+    send(mut w, mut s, .Activate { id: totem.entry_of(ui.key("window").child("all"), "all") })
+    assert s.reels.tabs.len() == 0 && place_of(w, ui.key("window").child("page").child("root")).y == page
+}
+
+test "the gallery changes its look, and trying again after a failure works" {
+    let s = totem.gallery.State.demo()
+    let w = opened(s)
+    send(mut w, mut s, .Activate { id: totem.focus_of(ui.key("window").child("page").child("bar").child("line").child("look")) })
+    assert s.reels.day
+    let cell = ui.key("window").child("page").child("root").child("reels").child("reels-1").child("TOASTS / SLAB")
+    send(mut w, mut s, .Activate { id: totem.focus_of(cell.child("bad")) })
+    let first = s.reels.toasts.all[0].id
+    let again = totem.focus_of(ui.key("window").child("news").index(first).child("body").child("side").index(0).child("b0"))
+    send(mut w, mut s, .Activate { id: again })
+    assert s.reels.toasts.count() == 1 && s.reels.toasts.all[0].toast.kind == .Done
+    // The slab takes its own room, and its answer hands the keyboard back.
+    let page = place_of(w, ui.key("window").child("page").child("root")).y
+    send(mut w, mut s, .Activate { id: totem.focus_of(cell.child("stuck")) })
+    assert place_of(w, ui.key("window").child("page").child("root")).y > page
+    send(mut w, mut s, .Key { key: .Space, mods: ui.Mods {} })
+    assert !s.reels.stuck && w.focused() == totem.focus_of(cell.child("stuck"))
+}

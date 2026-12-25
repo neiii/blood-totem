@@ -181,6 +181,8 @@ priv fn corner_box<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool) {
     if on && is_light(v) { px(mut v, x - 1.0, y - 1.0, TICK + 2.0, TICK + 2.0, .Ink) }
     px(mut v, x, y, TICK, TICK, if on { .Main } else { .Ink })
     if !on { outline(mut v, x, y, TICK, TICK, .Muted) }
+    // Dark with a light edge would pass for an empty box there, so it gets a tick as well.
+    if on && is_light(v) { for i in 0..7u64 { let k = i.to_f32(); dab_on(mut v, x + 3.0 + k, y + (if i < 3 { 5.0 + k } else { 9.0 - k }), 1.0, 2.0, .Main, false) } }
 }
 
 /// Everything of a tile but its picture.

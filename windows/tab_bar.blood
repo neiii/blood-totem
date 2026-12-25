@@ -607,12 +607,17 @@ pub fn tab_list<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, s: TabBar, tabs: 
         if shown is .Some(id) && tabs.len() > 1 { entry(mut v, "others", "CLOSE THE OTHERS", inner, Entry {}, on(list_edit(s, .CloseOthers(id)))) }
         entry(mut v, "all", "CLOSE ALL", inner, Entry { note: "${tabs.len()}", danger: true }, on(list_edit(s, .CloseAll)))
     }
-    for i in 1..stops.len() {
-        bind(mut v, at, stops[i], .Up, ui.Mods {}, on(list_edit(s, .Go(stops[i - 1]))))
-        if i + 1 < stops.len() { bind(mut v, at, stops[i], .Down, ui.Mods {}, on(list_edit(s, .Go(stops[i + 1])))) }
+    // What `Stops.keys` does. The rows count as one stop, because one of them is always the keyboard's.
+    let n = stops.len()
+    for i in 0..n {
+        bind(mut v, at, stops[i], .Tab, ui.Mods {}, on(list_edit(s, .Go(stops[(i + 1) % n]))))
+        bind(mut v, at, stops[i], .Tab, ui.Mods { shift: true }, on(list_edit(s, .Go(stops[(i + n - 1) % n]))))
+        // Down from the last row is up to the rows.
+        if i > 0 { bind(mut v, at, stops[i], .Up, ui.Mods {}, on(list_edit(s, .Go(stops[i - 1])))) }
+        if i > 0 && i + 1 < n { bind(mut v, at, stops[i], .Down, ui.Mods {}, on(list_edit(s, .Go(stops[i + 1])))) }
     }
-    // One of the rows is always the one the keyboard is on, so they are a single stop.
-    Stops { ids: move stops, frame: at, menu: false, walk: [], scrolls: false }.keys(mut v) { id => on(list_edit(s, .Go(id))) }
+    bind(mut v, at, ui.Id.none(), .Tab, ui.Mods {}, on(list_edit(s, .Go(stops[0]))))
+    bind(mut v, at, ui.Id.none(), .Tab, ui.Mods { shift: true }, on(list_edit(s, .Go(stops[n - 1]))))
 }
 
 /// The list leaves the bar where it is scrolled.

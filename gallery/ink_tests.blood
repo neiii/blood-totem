@@ -1,0 +1,124 @@
+/// Every letter in the gallery stands in a colour that is meant for the area under it.
+namespace totem.gallery.ink_tests
+
+/// A theme whose 51 colours are all different, so that each says where it came from: 0xTTK000, with the tone
+/// and which of its three colours it is.
+fn told_apart() -> totem.Theme {
+    let s = [totem.Shade { fill: (i * 0x0c0000 + 0x101010).to_u32(), text: (i * 0x0c0000 + 0x104010).to_u32(), on: (i * 0x0c0000 + 0x108010).to_u32() } for i in 0..17u64]
+    totem.Theme {
+        paper: s[0], muted: s[1], line: s[2], lift: s[3], panel: s[4], ink: s[5], blue: s[6], green: s[7], red: s[8], pink: s[9], amber: s[10]
+        side: s[11], head: s[12], chosen: s[13], front: s[14], main: s[15], edge: s[16]
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum Part { Fill(totem.Tone), Text(totem.Tone), On(totem.Tone), Other }
+
+fn near(a: u8, b: u32) -> bool { let x = a.to_i64() - (b & 255).to_i64(); x >= -1 && x <= 1 }
+
+/// 44 percent of a colour over the ground, as a disabled part has it.
+fn quiet(rgb: u32, ground: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let (a, b) = (((rgb >> shift) & 255).to_f32(), ((ground >> shift) & 255).to_f32())
+        out |= std.f32.round(b + (a - b) * 0.44).to_u32() << shift
+    }
+    out
+}
+
+fn part_of(t: totem.Theme, rgb: [u8; 3]) -> Part {
+    // Dimmed ones last, because one may come out like another ink.
+    for dimmed in [false, true] {
+        for tone in totem.TONES {
+            let s = t.of(tone)
+            for (value, part) in [(s.fill, Part.Fill(tone)), (s.text, Part.Text(tone)), (s.on, Part.On(tone))] {
+                let v = if dimmed { quiet(value, t.ink.fill) } else { value }
+                if near(rgb[0], v >> 16) && near(rgb[1], v >> 8) && near(rgb[2], v) { return part }
+            }
+        }
+    }
+    .Other
+}
+
+fn bytes_of(c: ui.Color) -> [u8; 3] {
+    let out: [u8; 3] = [0, 0, 0]
+    let parts = [c.r, c.g, c.b]
+    for i in 0..3u64 {
+        let x = parts[i]
+        let y = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+        out[i] = std.f32.round(ui.clamp01(y) * 255.0).to_u8()
+    }
+    out
+}
+
+/// The area under a point of a node: its own last rectangle there, or the ground of the node or a group round it.
+fn under<Msg>(w: ui.Scene<Msg>, t: totem.Theme, node: u64, x: f32, y: f32) -> Part {
+    let found: Part = .Other
+    for p in w.slab.v.decl.paints {
+        let r = p.mark.at
+        if p.node.to_u64() == node && p.mark.fill.a > 0.9 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { found = part_of(t, bytes_of(p.mark.fill)) }
+    }
+    if found != .Other { return found }
+    let at = node.to_u32()
+    while at != ui.NO_NODE {
+        let style = w.slab.v.decl.styles[w.slab.v.decl.style[at.to_u64()].to_u64()]
+        if style.bg is .Some(c) && c.a > 0.9 { return part_of(t, bytes_of(c)) }
+        at = w.slab.v.decl.parent[at.to_u64()]
+    }
+    .Fill(.Ink)
+}
+
+/// Whether letters may stand in `ink` on `ground`. Quiet grounds take any ink's letters, loud ones only what is
+/// meant for them.
+fn fits(ink: Part, ground: Part) -> bool {
+    match ground {
+        .Fill(g) => match ink {
+            .On(o) => o == g || g == .Ink && o == .Ink
+            .Text(_) => g is .Ink | .Side | .Panel | .Lift
+            _ => false
+        }
+        // A block in what stands out on an area, with letters in the area's own colour.
+        .On(g) => ink == .Fill(g)
+        _ => false
+    }
+}
+
+/// What is wrong on a page, and how many letters it looked at.
+fn wrong(s: totem.gallery.State) -> (Vec<str>, u64) {
+    let t = told_apart()
+    let w = ui.Scene.open<totem.gallery.Msg>(8192, 1180.0, 3400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+    let out: Vec<str> = []
+    for p in w.slab.v.decl.paint_texts {
+        let ink = part_of(t, [p.rgb[0], p.rgb[1], p.rgb[2]])
+        let ground = under(w, t, p.node.to_u64(), p.x + 3.0, p.y + p.h / 2.0)
+        if fits(ink, ground) { continue }
+        let from = p.byte_off.to_u64()
+        let text = std.text.from_utf8_slice(w.slab.v.decl.bytes[from..from + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" }
+        out.push("$text: $ink on $ground")
+    }
+    (out, w.slab.v.decl.paint_texts.len())
+}
+
+test "every letter in the gallery is in a colour made for the area under it" {
+    let s = totem.gallery.State.demo()
+    s.reels.theme = .Some(told_apart())
+    s.reels.bar = totem.TabBar { listed: true }
+    s.reels.stuck = true
+    s.desk.notice = "Words"
+    s.library.change(.Tick { first: 2, last: 4 })
+    s.library.change(.Open(6))
+    for kind in [totem.Alert.Ask, .Warn, .Bad] { let _ = s.reels.toasts.show(totem.gallery.toast_about(kind, "Tide", 0, ui.ImageId.none())) }
+    // As a table, as tiles, and under a dialog and a menu.
+    let (bad, count) = wrong(s)
+    assert std.text.join(bad, "; ") == ""
+    assert count > 1500
+    s.library.grid = true
+    s.library.grouped = true
+    s.library.sort()
+    s.desk.asks = true
+    s.desk.more = true
+    let (bad, _) = wrong(s)
+    assert std.text.join(bad, "; ") == ""
+}
