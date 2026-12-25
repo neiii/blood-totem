@@ -68,11 +68,13 @@ const LINGER_MS: i64 = 2000
 pub struct Toasts {
     all: Vec<Shown> = []
     last: u64 = 0
-    /// Whether the pointer is on one of them, and which one the keyboard is on.
-    pointer: bool = false
+    /// The one the pointer is on, and the one whose cross it pressed.
+    pointer: Option<u64> = .None
+    pressed: Option<u64> = .None
+    /// The one the keyboard is on. A click brings it there too, which doesn't mean that anyone is reading: only
+    /// `by_key` holds a toast.
     keys: Option<u64> = .None
-    /// The pointer pressed one. `ui` gives it the keyboard then, which doesn't mean anyone is reading it.
-    tapped: bool = false
+    by_key: bool = false
     /// The one that had the keyboard is gone.
     moved: bool = false
 }
@@ -93,10 +95,10 @@ enum Due {
 
 /// What the stack reports. Hand it to `Toasts.apply`.
 @derive(Copy, Eq, Show)
-pub struct ToastsEdit { id: u64, does: ToastTouch }
+pub struct ToastsEdit { id: u64, does: ToastTouch, key: bool = false }
 
 @derive(Copy, Eq, Show)
-enum ToastTouch { Over(bool), Tap, Focus(bool), Close, Press(u64), Time }
+enum ToastTouch { Over(bool), Tap(bool), Focus(bool), Tab, Close, Press(u64), Time }
 
 /// What is left for the app to do.
 @derive(Copy, Eq, Show)
@@ -120,7 +122,7 @@ pub fn Toasts.show(mut t: Toasts, move toast: Toast) -> u64 {
     let new = Shown { id, toast: move toast, time: if done { .In(STAY_MS) } else { .Never } }
     let old = t.place_of(about)
     if old is .Some(i) {
-        if t.keys == .Some(t.all[i].id) { t.keys = .None; t.moved = true }
+        t.forget(t.all[i].id, false)
         // One that is out of view would hide the news with it.
         if i >= t.first() { t.all[i] = move new; return id }
         let _ = t.all.try_remove(i)
@@ -130,13 +132,13 @@ pub fn Toasts.show(mut t: Toasts, move toast: Toast) -> u64 {
         let oldest: Option<u64> = .None
         for i in 0..t.all.len() - 1 { if oldest is .None && t.all[i].toast.kind == .Done { oldest = .Some(i) } }
         let .Some(i) = oldest else { break }
-        t.take(i)
+        t.take(i, false)
     }
     id
 }
 
 /// Takes a toast away, for something that is over. Nothing happens if it is gone already.
-pub fn Toasts.drop(mut t: Toasts, id: u64) { if t.find(id) is .Some(i) { t.take(i) } }
+pub fn Toasts.drop(mut t: Toasts, id: u64) { if t.find(id) is .Some(i) { t.take(i, false) } }
 
 /// How many there are, with those out of view.
 @budget(max_heap_allocs: 0)
@@ -147,19 +149,30 @@ pub fn Toasts.apply(mut t: Toasts, e: ToastsEdit) -> ToastChange {
     let .Some(i) = t.find(e.id) else { return .None }
     let about = t.all[i].toast.about
     match e.does {
-        .Over(on) => { t.pointer = on; if !on { t.tapped = false }; t.let_go(); .None }
-        .Tap => { t.pointer = true; t.tapped = true; t.keys = .None; .None }
-        .Focus(on) => {
-            if on && t.tapped { return .None }
-            if on { t.keys = .Some(e.id) } else { t.tapped = false; if t.keys == .Some(e.id) { t.keys = .None } }
+        .Over(on) => {
+            t.pressed = .None
+            if on { t.pointer = .Some(e.id) } else if t.pointer == .Some(e.id) { t.pointer = .None }
             t.let_go()
             .None
         }
-        .Close => { t.take(i); .Closed { id: e.id, about } }
-        .Press(button) => { t.take(i); .Press { id: e.id, about, button } }
+        .Tap(cross) => {
+            t.pointer = .Some(e.id)
+            t.pressed = if cross { .Some(e.id) } else { .None }
+            t.by_key = false
+            .None
+        }
+        .Focus(on) => {
+            // Under the pointer it came with a click. If it was Tab after all, that key says so when it comes up.
+            if on { t.keys = .Some(e.id); t.by_key = t.pointer != .Some(e.id) } else if t.keys == .Some(e.id) { t.keys = .None; t.by_key = false }
+            t.let_go()
+            .None
+        }
+        .Tab => { t.by_key = t.keys.is_some(); .None }
+        .Close => { t.take(i, e.key); .Closed { id: e.id, about } }
+        .Press(button) => { t.take(i, e.key); .Press { id: e.id, about, button } }
         .Time => {
             if t.is_held() { t.all[i].time = .Late; return .None }
-            t.take(i)
+            t.take(i, false)
             .Closed { id: e.id, about }
         }
     }
@@ -218,14 +231,24 @@ priv fn Toasts.place_of(t: Toasts, about: u64) -> Option<u64> {
 fn Toasts.first(t: Toasts) -> u64 { if t.all.len() > MOST { t.all.len() - MOST } else { 0 } }
 
 @budget(max_heap_allocs: 0)
-fn Toasts.is_held(t: Toasts) -> bool { t.pointer || t.keys.is_some() }
+fn Toasts.is_held(t: Toasts) -> bool { t.pointer.is_some() || t.by_key }
 
-priv fn Toasts.take(mut t: Toasts, i: u64) {
-    if t.keys == .Some(t.all[i].id) { t.keys = .None; t.moved = true }
+priv fn Toasts.take(mut t: Toasts, i: u64, key: bool) {
+    t.forget(t.all[i].id, key)
     let _ = t.all.try_remove(i)
-    // `ui` reports the pointer again when it next moves.
-    t.pointer = false
     t.let_go()
+}
+
+/// The toast `id` is going. The keyboard goes on to another one only if it was in use there.
+@budget(max_heap_allocs: 0)
+priv fn Toasts.forget(mut t: Toasts, id: u64, key: bool) {
+    if t.pointer == .Some(id) { t.pointer = .None }
+    if t.pressed == .Some(id) { t.pressed = .None }
+    if t.keys == .Some(id) {
+        t.moved = key || t.by_key
+        t.keys = .None
+        t.by_key = false
+    }
 }
 
 /// Gives those whose time was up a little longer, once nothing is on the stack.
@@ -249,7 +272,7 @@ pub fn toasts<Msg>(mut v: ui.View<Msg>, key: str, t: Toasts, x: f32, foot: f32, 
     })
     let first = t.first()
     if first > 0 { more_toasts(mut v, first) }
-    for i in first..t.all.len() { toast_box(mut v, t.all[i].id, t.all[i].toast, on) }
+    for i in first..t.all.len() { toast_box(mut v, t.all[i].id, t.all[i].toast, t.pressed == .Some(t.all[i].id), on) }
     v.end(move whole)
 }
 
@@ -264,8 +287,8 @@ priv fn more_toasts<Msg>(mut v: ui.View<Msg>, count: u64) {
 }
 
 /// One toast. The whole of it is the control that closes it, but only its cross takes the click. So it is
-/// one Tab stop, and it knows when the pointer is anywhere on it.
-priv fn toast_box<Msg>(mut v: ui.View<Msg>, id: u64, t: Toast, on: |ToastsEdit| -> Msg) {
+/// one Tab stop, and it knows when the pointer is anywhere on it. `on_click` is what a screen reader presses.
+priv fn toast_box<Msg>(mut v: ui.View<Msg>, id: u64, t: Toast, pressed: bool, on: |ToastsEdit| -> Msg) {
     let tone = t.kind.tone()
     let me = v.scope_id().index(id)
     let (ground, edge) = (fill_of(v, .Panel), fill_of(v, tone))
@@ -289,7 +312,7 @@ priv fn toast_box<Msg>(mut v: ui.View<Msg>, id: u64, t: Toast, on: |ToastsEdit| 
     v.end(move line)
     v.end(move group)
     v.on_click(on(ToastsEdit { id, does: .Close }))
-    v.on_input { move ev => toast_input(ev, id, w, on) }
+    v.on_input { move ev => toast_input(ev, id, w, pressed, on) }
     let words = toast_words(t)
     and_say(mut words, "close")
     v.describe(0, words)
@@ -328,7 +351,9 @@ priv fn toast_buttons<Msg>(mut v: ui.View<Msg>, id: u64, names: [str], room: f32
                     match ev.kind {
                         .Focus => .Send(on(ToastsEdit { id, does: .Focus(true) }))
                         .Blur => .Send(on(ToastsEdit { id, does: .Focus(false) }))
-                        _ => if plain_key(ev) is .Some(.Escape) { .Send(on(ToastsEdit { id, does: .Close })) } else { .Pass }
+                        .KeyUp { key: .Tab } => .Send(on(ToastsEdit { id, does: .Tab }))
+                        .Key { key: .Enter, repeat } | .Key { key: .Space, repeat } if plain_key(ev).is_some() => if repeat { .Take } else { .Send(on(ToastsEdit { id, does: .Press(b), key: true })) }
+                        _ => if plain_key(ev) is .Some(.Escape) { .Send(on(ToastsEdit { id, does: .Close, key: true })) } else { .Pass }
                     }
                 }
             }
@@ -338,19 +363,26 @@ priv fn toast_buttons<Msg>(mut v: ui.View<Msg>, id: u64, names: [str], room: f32
     }
 }
 
-priv fn toast_input<Msg>(ev: ui.InputEvent, id: u64, w: f32, on: |ToastsEdit| -> Msg) -> ui.Reply<Msg> {
+priv fn toast_input<Msg>(ev: ui.InputEvent, id: u64, w: f32, pressed: bool, on: |ToastsEdit| -> Msg) -> ui.Reply<Msg> {
+    let inside = ev.x >= 0.0 && ev.y >= 0.0 && ev.x < ev.rect.w && ev.y < ev.rect.h
+    let cross = inside && ev.x >= w + RIM - TOAST_HEAD && ev.y < RIM + TOAST_HEAD
     let does: ToastTouch = match ev.kind {
-        .Move => .Over(true)
+        // A press that leaves the cross is still one until the button comes up.
+        .Move => if pressed { return .Take } else { .Over(true) }
         .Leave | .Cancel => .Over(false)
-        .Up { .. } => .Over(ev.x >= 0.0 && ev.y >= 0.0 && ev.x < ev.rect.w && ev.y < ev.rect.h)
+        .Down { button: .Left, .. } => .Tap(cross)
+        .Up { .. } => if pressed && cross { .Close } else { .Over(inside) }
         .Focus => .Focus(true)
         .Blur => .Focus(false)
-        // `ui` turns a press it is left with into the click that closes.
-        .Down { button: .Left, .. } => { if ev.x >= w + RIM - TOAST_HEAD && ev.y < RIM + TOAST_HEAD { return .Pass }; .Tap }
-        _ => match plain_key(ev) {
-            .Some(.Escape) | .Some(.Delete) | .Some(.Backspace) => .Close
+        .KeyUp { key: .Tab } => .Tab
+        .Key { repeat, .. } => match plain_key(ev) {
+            .Some(.Escape) | .Some(.Delete) | .Some(.Backspace) | .Some(.Enter) | .Some(.Space) => {
+                if repeat { return .Take }
+                return .Send(on(ToastsEdit { id, does: .Close, key: true }))
+            }
             _ => return .Pass
         }
+        _ => return .Pass
     }
     .Send(on(ToastsEdit { id, does }))
 }
@@ -359,6 +391,8 @@ priv fn toast_input<Msg>(ev: ui.InputEvent, id: u64, w: f32, on: |ToastsEdit| ->
 
 /// Height of the striped band, and width of a stripe in it.
 const BAND: f32 = 9.0
+/// Nothing is wider than this, not even in a window that doesn't know its width yet.
+const WIDE: f32 = 100_000.0
 /// Stripes in one canvas. `ui` draws 256 strokes at most in each.
 priv const STRIPES: u64 = 200
 
@@ -366,7 +400,7 @@ priv const STRIPES: u64 = 200
 /// covering anything, and stays until you stop drawing it. Make the `answers` with `Action { over: .Red }`.
 @inline
 pub fn slab<Msg>(mut v: ui.View<Msg>, key: str, name: str, text: str, width: f32, answers: |mut ui.View<Msg>| -> ()) {
-    let wide = std.num.max<f32>(std.f32.floor(width), 0.0)
+    let wide = std.num.clamp<f32>(std.f32.floor(width), 0.0, WIDE)
     let group = slab_top(mut v, key, name, text, wide)
     let row = v.open_row("answers", ui.Box { gap: 10.0 })
     answers(mut v)

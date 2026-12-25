@@ -32,7 +32,7 @@ pub struct Wave {
 /// be any number of them: each bar is as high as the loudest it covers. It takes no input. For jumping to a
 /// place, use a `scrubber`.
 pub fn waveform<Msg>(mut v: ui.View<Msg>, key: str, name: str, peaks: [f64], opts: Wave) {
-    let (w, h) = (std.num.max<f32>(std.f32.floor(opts.width), 0.0), std.num.max<f32>(std.f32.floor(opts.height), 1.0))
+    let (w, h) = (std.num.clamp<f32>(std.f32.floor(opts.width), 0.0, WIDE), std.num.max<f32>(std.f32.floor(opts.height), 1.0))
     let played = level_of(opts.played)
     surface(mut v, key, w, h) { mut v =>
         let bars = wave_bars(peaks, ((w + 1.0) / 3.0).to_u64(), h)

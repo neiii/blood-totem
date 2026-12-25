@@ -472,3 +472,133 @@ test "a shrunk tab shows its title under the pointer, and has no cross" {
     move_to(mut w, mut s, on_tab(s, 4) + 100.0, 10.0)
     assert w.slab.v.decl.find(hint) is .None
 }
+
+// Between two events
+
+test "keys act on the tab the app has just opened, not on the one clicked before" {
+    let s = many(4, 1)
+    let w = open(s)
+    click(mut w, mut s, on_tab(s, 0), 10.0)
+    s.did.clear()
+    s.open = .Some(4)
+    step(mut w, s)
+    assert w.a11y.speak(strip()).contains("Tape 4")
+    press(mut w, mut s, .Delete)
+    assert s.did == ["close 4"]
+}
+
+test "a bar that was gone starts afresh" {
+    let s = many(1, 1)
+    let w = open(s)
+    click(mut w, mut s, on_cross(s, 0), 10.0)
+    assert s.tabs.len() == 0
+    s.tabs = many(10, 0).tabs
+    s.open = .Some(1)
+    step(mut w, s)
+    assert layout(s).each == 36.0
+    // A drag from before ends with the first sign of the pointer.
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Move { x: 700.0, y: 10.0 })
+    s.tabs = many(3, 0).tabs
+    s.tabs.retain { t => t.id != 2 }
+    step(mut w, s)
+    send(mut w, mut s, .Move { x: 705.0, y: 10.0 })
+    assert s.bar.drag is .None
+}
+
+test "Tab brings the keyboard's tab into view, and so does choosing the open one from the list" {
+    for listed in [false, true] {
+        let s = many(40, 1)
+        let w = open(s)
+        send(mut w, mut s, .Wheel { x: 100.0, y: 10.0, dx: 0.0, dy: 700.0 })
+        assert s.bar.left == 700.0
+        if listed {
+            click(mut w, mut s, 880.0, 10.0)
+            press(mut w, mut s, .Enter)
+            assert s.did == ["open 1"]
+        } else { press(mut w, mut s, .Tab); assert marked(s) == 1 }
+        assert s.bar.scrolled(layout(s), s.tabs, s.open) == 0.0
+    }
+}
+
+test "the mark comes with a key and only with one" {
+    let s = many(5, 1)
+    let w = open(s)
+    let tick = ui.Input.Tick { now_ns: 16_000_000 }
+    // The list, opened and closed with the mouse.
+    click(mut w, mut s, 880.0, 10.0)
+    click(mut w, mut s, 50.0, 400.0)
+    send(mut w, mut s, tick)
+    assert w.focused() == strip() && marked(s) == 0
+    click(mut w, mut s, 880.0, 10.0)
+    let .Some(node) = w.slab.v.decl.find(rows()) else { assert false; return }
+    let r = w.slab.shown.presented[node.to_u64()]
+    click(mut w, mut s, r.x + 60.0, r.y + 28.0)
+    send(mut w, mut s, .Tick { now_ns: 32_000_000 })
+    assert s.did == ["open 2"] && marked(s) == 0
+    // A key after a click shows where the keyboard is.
+    press(mut w, mut s, .Delete)
+    assert s.did[1..] == ["close 2"] && marked(s) == 3
+    // And the list closed with a key does too.
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Escape)
+    send(mut w, mut s, .Tick { now_ns: 48_000_000 })
+    assert marked(s) == 3
+}
+
+test "beside the tabs a press marks nothing" {
+    let s = many(2, 1)
+    let w = open(s)
+    click(mut w, mut s, 800.0, 10.0)
+    send(mut w, mut s, .Tick { now_ns: 16_000_000 })
+    assert w.focused() == strip() && marked(s) == 0
+    press(mut w, mut s, .Tab)
+    press(mut w, mut s, .Tab)
+    focus(mut w, mut s)
+    assert marked(s) == 1
+}
+
+test "the list keeps to its tab when others come and go" {
+    let s = many(5, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .End)
+    s.tabs = [tab(9), tab(1), tab(2), tab(3), tab(4), tab(5)]
+    step(mut w, s)
+    press(mut w, mut s, .Delete)
+    assert s.did == ["close 5"]
+    // The next one up then.
+    press(mut w, mut s, .Delete)
+    assert s.did[1..] == ["close 4"]
+}
+
+test "shortcuts in the list go to the app" {
+    let s = many(3, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    for k in [ui.KeyIn.Backspace, .Delete, .Space] { key(mut w, mut s, k, ui.Mods { cmd: true }) }
+    assert s.did.len() == 0 && s.bar.listed
+}
+
+test "the entries below the list work with Enter and Space, and Escape leaves from there" {
+    for (k, said) in [(ui.KeyIn.Enter, "others 1"), (.Space, "others 1"), (.Escape, "")] {
+        let s = many(3, 1)
+        let w = open(s)
+        focus(mut w, mut s)
+        press(mut w, mut s, .Down)
+        send(mut w, mut s, .Focus { id: totem.entry_of(list(), "others") })
+        press(mut w, mut s, k)
+        assert std.text.join(s.did, " ") == said && !s.bar.listed && w.focused() == strip()
+    }
+}
+
+test "a middle click during a drag calls the drag off, and counts for the tab under it" {
+    let s = many(4, 1)
+    let w = open(s)
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Move { x: 700.0, y: 10.0 })
+    middle(mut w, mut s, on_tab(s, 2), 10.0)
+    assert s.did == ["close 3"] && s.bar.drag is .None && order(s) == "1 2 4"
+}

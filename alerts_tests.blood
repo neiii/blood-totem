@@ -384,3 +384,101 @@ test "the slab reads out its name and its text" {
     assert w.a11y.speak(inside.child("name").child("text")) == "THE TAPE IS STUCK, text"
     assert w.a11y.speak(inside.child("text").child("text")) == "$TEXT, text"
 }
+
+// Pointer and keyboard together
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { send(mut w, mut s, match ev { .Down { x, y } => .Down { x, y }, .Up { x, y } => .Up { x, y }, _ => .Move { x, y } }) }
+}
+
+test "closing a toast with the mouse leaves the keyboard and the other toasts alone" {
+    for by_button in [false, true] {
+        let s = State {}
+        let w = open(s)
+        let a = show(mut w, mut s, done("a"))
+        let b = show(mut w, mut s, totem.Toast { kind: .Bad, head: "b", buttons: ["AGAIN"] })
+        let r = if by_button { rect(w, button(b, 0, 0)) } else { rect(w, toast(b)) }
+        click(mut w, mut s, if by_button { r.x + 9.0 } else { r.x + r.w - 10.0 }, r.y + 9.0)
+        assert !is_there(w, b) && w.focused() != toast(a)
+        send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+        until(mut w, mut s, 0, 9000)
+        assert !is_there(w, a)
+    }
+}
+
+test "a press that slides off the cross closes nothing, and doesn't hold the toast" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let r = rect(w, toast(a))
+    send(mut w, mut s, .Move { x: r.x + r.w - 10.0, y: r.y + 9.0 })
+    send(mut w, mut s, .Down { x: r.x + r.w - 10.0, y: r.y + 9.0 })
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    send(mut w, mut s, .Up { x: 590.0, y: 5.0 })
+    assert is_there(w, a)
+    // Nor does a press elsewhere that ends on the cross.
+    send(mut w, mut s, .Down { x: r.x + 40.0, y: r.y + 30.0 })
+    send(mut w, mut s, .Up { x: r.x + r.w - 10.0, y: r.y + 9.0 })
+    assert is_there(w, a)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 0, 9000)
+    assert !is_there(w, a)
+}
+
+test "a toast that shrinks away from the pointer isn't held by it" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Ask, head: "a", title: "T", text: "One line and another line that is long enough to need a second.", buttons: ["YES"], about: 7 })
+    let r = rect(w, toast(a))
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 30.0 })
+    let b = show(mut w, mut s, totem.Toast { kind: .Done, head: "b", about: 7 })
+    assert rect(w, toast(b)).y > r.y + 30.0
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 0, 7000)
+    assert !is_there(w, b)
+}
+
+test "a toast under the pointer stays when another one goes" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, bad("a"))
+    let b = show(mut w, mut s, done("b"))
+    let r = rect(w, toast(b))
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 9.0 })
+    s.toasts.drop(a)
+    step(mut w, s)
+    until(mut w, mut s, 0, 9000)
+    assert is_there(w, b)
+}
+
+test "Escape after a click on a toast goes on to the next one" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, bad("a"))
+    let b = show(mut w, mut s, bad("b"))
+    let r = rect(w, toast(b))
+    click(mut w, mut s, r.x + 40.0, r.y + 30.0)
+    press(mut w, mut s, .Escape)
+    assert s.did == ["closed $b 0"] && w.focused() == toast(a)
+    // A click on one that is gone says nothing about the next.
+    s.toasts.drop(a)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    let c = show(mut w, mut s, done("c"))
+    send(mut w, mut s, .Focus { id: toast(c) })
+    until(mut w, mut s, 0, 9000)
+    assert is_there(w, c)
+}
+
+fn endless(_s: u8, mut v: ui.View<Quiet>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.slab(mut v, "slab", "STUCK", "", std.f32.INFINITY) { mut _v => () }
+        totem.waveform(mut v, "wave", "Tide", [1.0], totem.Wave { width: std.f32.INFINITY })
+    }
+}
+
+test "a slab and a wave without an end are cut somewhere" {
+    let w = ui.Scene.open<Quiet>(512, 300.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, endless)
+    assert w.slab.v.decl.strokes.len() < 10_000
+}

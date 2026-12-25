@@ -42,7 +42,8 @@ pub struct Tab {
     pub going: Going = .Idle
 }
 
-/// The state behind a bar and its list. Keep one in your state and hand it every `TabEdit`.
+/// The state behind a bar and its list. Keep one in your state and hand it every `TabEdit`. If you take all
+/// tabs away yourself, without a `TabChange` that asked for it, start again with `TabBar {}`: the bar can't tell.
 @derive(Copy, Eq, Show)
 pub struct TabBar {
     /// How far the bar is scrolled, and the open tab it was scrolled for.
@@ -53,6 +54,8 @@ pub struct TabBar {
     /// The tab the keyboard is on, and whether to mark it.
     at: Option<u64> = .None
     keys: bool = false
+    /// The pointer brings the keyboard next, so the tab isn't marked.
+    quiet: bool = false
     /// Where the pointer is on the bar.
     over: Option<f32> = .None
     /// After a close with the pointer the other tabs keep this width until the pointer leaves, so that the
@@ -65,6 +68,8 @@ pub struct TabBar {
     /// Whether the list is open, and where it is scrolled.
     listed: bool = false
     list: Rows = Rows {}
+    /// The tab its keyboard is on, wherever that stands by now.
+    listed_at: Option<u64> = .None
     go: Go = .Stay
 }
 
@@ -93,7 +98,10 @@ pub struct TabEdit { touch: TabTouch, left: f32 = 0.0, seen: Option<u64> = .None
 enum TabTouch {
     Scroll
     Over(Option<f32>)
-    Focus(bool)
+    /// The keyboard came, with the tab it is on, or went.
+    Focus(Option<u64>)
+    /// The pointer pressed the bar beside the tabs.
+    Beside
     Mark(u64)
     Press { id: u64, x: f32, part: TabPart }
     Drag { id: u64, x: f32, toward: Option<f32> }
@@ -105,10 +113,10 @@ enum TabTouch {
     Close { id: u64, next: Option<u64>, kept: Option<f32> }
     CloseOthers(u64)
     CloseAll
-    /// The list opens on this place, or closes.
-    List(Option<u64>)
-    /// What the rows of the list report about themselves.
-    Rows(RowsEdit)
+    /// The list opens on the tab at this place with this id, or closes.
+    List(Option<(u64, u64)>)
+    /// What the rows of the list report about themselves, and the tab their keyboard went to.
+    Rows(RowsEdit, Option<u64>)
     Go(ui.Id)
 }
 
@@ -243,10 +251,10 @@ fn TabBar.scrolled(s: TabBar, l: TabLayout, tabs: [Tab], open: Option<u64>) -> f
     std.f32.round(std.num.clamp<f32>(left, 0.0, l.most()))
 }
 
-/// The tab the keyboard is on. It starts on the open one.
+/// The tab the keyboard is on. It starts on the open one, and goes there when the app opens another.
 @budget(max_heap_allocs: 0)
 fn TabBar.place(s: TabBar, tabs: [Tab], open: Option<u64>) -> u64 {
-    if s.at is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
+    if open == s.seen && s.at is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
     if open is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
     0
 }
@@ -257,21 +265,36 @@ pub fn TabBar.apply(mut s: TabBar, e: TabEdit) -> TabChange {
     match e.touch {
         // These come from elsewhere, and don't know where the bar is scrolled.
         .Pull(turn) => { if turn == s.turn { s.pull() }; return .None }
-        .Rows(r) => { let _ = s.list.apply(r); return .None }
+        .Rows(r, id) => { let _ = s.list.apply(r); if id.is_some() { s.listed_at = id }; return .None }
         .Go(id) => { s.go = .To(id); return .None }
         _ => {}
     }
     s.left = e.left
+    if s.seen != e.seen { s.at = e.seen }
     s.seen = e.seen
     s.look = .None
+    let change = s.touched(e)
+    // Closed from the keyboard, the bar shows where that is now.
+    if e.keys && !s.listed { s.keys = true; s.quiet = false }
+    change
+}
+
+@budget(max_heap_allocs: 0)
+priv fn TabBar.touched(mut s: TabBar, e: TabEdit) -> TabChange {
     match e.touch {
         .Scroll => .None
         .Over(x) => { s.over = x; if x is .None { s.kept = .None }; .None }
-        // A press brings the keyboard along, without a key having been used.
-        .Focus(on) => { s.keys = on && s.drag is .None; .None }
+        .Focus(id) => {
+            s.keys = id.is_some() && !s.quiet && !s.listed
+            if s.keys { s.look = id }
+            s.quiet = false
+            .None
+        }
+        .Beside => { s.keys = false; s.quiet = true; s.drag = .None; .None }
         .Mark(id) => { s.mark(id); .None }
         .Press { id, x, part } => {
             s.keys = false
+            s.quiet = true
             s.drag = .Held { id, x, part }
             s.waiting = false
             s.turn = s.turn.wrapping_add(1)
@@ -285,26 +308,30 @@ pub fn TabBar.apply(mut s: TabBar, e: TabEdit) -> TabChange {
             s.look = .Some(id)
             .Move { id, before }
         }
-        .Open(id) => { s.drag = .None; s.at = .Some(id); s.shut(); .Open(id) }
+        .Open(id) => { s.drag = .None; s.at = .Some(id); s.look = .Some(id); s.shut(e.keys); .Open(id) }
         .Close { id, next, kept } => {
             s.drag = .None
-            s.kept = kept
-            if s.at == .Some(id) || e.keys { s.at = next; s.look = next }
+            // Without tabs the bar may go away, and with it the pointer's leaving.
+            s.kept = if next is .None { .None } else { kept }
+            if next is .None { s.over = .None }
+            if s.listed_at == .Some(id) { s.listed_at = next }
+            if s.at == .Some(id) || e.keys && !s.listed { s.at = next; s.look = next }
             if next is .None { s.listed = false }
             .Close(id)
         }
-        .CloseOthers(id) => { s.shut(); s.at = .Some(id); .CloseOthers(id) }
-        .CloseAll => { s.listed = false; s.at = .None; .CloseAll }
+        .CloseOthers(id) => { s.shut(e.keys); s.at = .Some(id); .CloseOthers(id) }
+        .CloseAll => { s.listed = false; s.at = .None; s.kept = .None; s.over = .None; .CloseAll }
         .List(open) => {
             s.drag = .None
-            let .Some(i) = open else { s.shut(); return .None }
+            let .Some((i, id)) = open else { s.shut(e.keys); return .None }
             s.listed = true
+            s.listed_at = .Some(id)
             s.over = .None
             s.go = .List
             s.list = Rows { at: i, top: (if i < LISTED { 0 } else { i + 1 - LISTED }).to_f32() * LOW }
             .None
         }
-        .Pull(_) | .Rows(_) | .Go(_) => .None
+        .Pull(_) | .Rows(_, _) | .Go(_) => .None
     }
 }
 
@@ -327,7 +354,14 @@ pub fn TabBar.follow<Msg>(mut s: TabBar, bar: ui.Id, list: ui.Id, mut cmds: ui.C
 
 /// Closes the list, if it is open, and sends the keyboard back to the bar.
 @budget(max_heap_allocs: 0)
-priv fn TabBar.shut(mut s: TabBar) { if s.listed { s.listed = false; s.go = .Bar } }
+priv fn TabBar.shut(mut s: TabBar, key: bool) { if s.listed { s.listed = false; s.go = .Bar; s.quiet = !key } }
+
+/// The rows of the list, with the keyboard on the tab it was on.
+@budget(max_heap_allocs: 0)
+priv fn TabBar.rows(s: TabBar, tabs: [Tab]) -> Rows {
+    let at: Option<u64> = if s.listed_at is .Some(id) { tab_place(tabs, id) } else { .None }
+    Rows { at: at ?? s.list.at, ..s.list }
+}
 
 @budget(max_heap_allocs: 0)
 priv fn TabBar.mark(mut s: TabBar, id: u64) { s.at = .Some(id); s.look = .Some(id); s.keys = true }
@@ -491,8 +525,10 @@ priv fn bar_words(label: str, tabs: [Tab], open: Option<u64>, i: u64) -> str {
 priv fn bar_input(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, left: f32, ev: ui.InputEvent) -> ui.Reply<TabEdit> {
     match ev.kind {
         .Key { .. } => bar_key(s, tabs, open, left, ev)
-        .Focus => bar_ask(.Focus(true), left, open)
-        .Blur => bar_ask(.Focus(false), left, open)
+        .Focus => bar_ask(.Focus(id_at(tabs, s.place(tabs, open))), left, open)
+        .Blur => bar_ask(.Focus(.None), left, open)
+        // Tab came here while the pointer had pressed something, or the window was away.
+        .KeyUp { key: .Tab } => if s.keys || tabs.len() == 0 { .Pass } else { bar_ask(.Focus(id_at(tabs, s.place(tabs, open))), left, open) }
         _ => bar_pointer(s, tabs, open, l, left, ev)
     }
 }
@@ -505,13 +541,14 @@ priv fn bar_pointer(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, lef
     let zone: TabZone = if ev.y >= 0.0 && ev.y < TAB_H { l.at(ev.x, left) } else { .Nothing }
     match ev.kind {
         .Down { button: .Left, .. } => match zone {
-            .Count => bar_ask(.List(.Some(s.place(tabs, open))), left, open)
+            .Count => { let i = s.place(tabs, open); bar_ask(.List(.Some((i, tabs[i].id))), left, open) }
             .Tab { i, cross } => bar_ask(.Press { id: tabs[i].id, x: ev.x, part: if cross { .Cross } else { .Body } }, left, open)
-            .Nothing => bar_ask(.Focus(false), left, open)
+            .Nothing => bar_ask(.Beside, left, open)
         }
         .Down { button: .Middle, .. } => if zone is .Tab { i, .. } { bar_ask(.Press { id: tabs[i].id, x: ev.x, part: .Middle }, left, open) } else { .Pass }
         .Move => match s.drag {
             .None => if s.over is .Some(x) && l.at(x, left) == zone { .Pass } else { bar_ask(.Over(.Some(ev.x)), left, open) }
+            .Held { id, .. } | .Moving { id, .. } if tab_place(tabs, id) is .None => bar_ask(.Cancel, left, open)
             .Held { id, x, part } => if part == .Body && std.f32.abs(ev.x - x) >= SLACK { drag_tab(id, l, left, open, ev.x) } else { .Take }
             .Moving { id, .. } => drag_tab(id, l, left, open, ev.x)
         }
@@ -530,6 +567,8 @@ priv fn bar_pointer(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, lef
                 bar_ask(.Drop { id, before: id_at(tabs, to) }, left, open)
             }
         }
+        // The pointer can't leave while a button is down, so this drag is from before the bar was away.
+        .Leave if !(s.drag is .None) => bar_ask(.Cancel, left, open)
         .Leave => if s.over.is_some() || s.kept.is_some() { bar_ask(.Over(.None), left, open) } else { .Pass }
         .Cancel => if s.drag is .None { .Pass } else { bar_ask(.Cancel, left, open) }
         .Wheel { dx, dy, .. } => {
@@ -574,7 +613,7 @@ priv fn bar_key(s: TabBar, tabs: [Tab], open: Option<u64>, left: f32, ev: ui.Inp
         .End => bar_ask(.Mark(tabs[n - 1].id), left, open, true)
         .Enter | .Space => if repeat { .Take } else { bar_ask(.Open(id), left, open, true) }
         .Delete | .Backspace => if repeat { .Take } else { bar_ask(.Close { id, next: tab_after(tabs, id), kept: .None }, left, open, true) }
-        .Down => bar_ask(.List(.Some(i)), left, open, true)
+        .Down => bar_ask(.List(.Some((i, id))), left, open, true)
         _ => .Pass
     }
 }
@@ -616,24 +655,32 @@ pub fn tab_list<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, s: TabBar, tabs: 
         if i > 0 { bind(mut v, at, stops[i], .Up, ui.Mods {}, on(list_edit(s, .Go(stops[i - 1])))) }
         if i > 0 && i + 1 < n { bind(mut v, at, stops[i], .Down, ui.Mods {}, on(list_edit(s, .Go(stops[i + 1])))) }
     }
+    // From the keyboard these leave a mark on the bar. A click on them is the same message without it.
+    for i in 1..n {
+        for k in [ui.KeyIn.Enter, .Space] {
+            bind(mut v, at, stops[i], k, ui.Mods {}, on(list_edit(s, if i + 1 < n && shown is .Some(id) { .CloseOthers(id) } else { .CloseAll }, true)))
+        }
+        bind(mut v, at, stops[i], .Escape, ui.Mods {}, on(list_edit(s, .List(.None), true)))
+    }
     bind(mut v, at, ui.Id.none(), .Tab, ui.Mods {}, on(list_edit(s, .Go(stops[0]))))
     bind(mut v, at, ui.Id.none(), .Tab, ui.Mods { shift: true }, on(list_edit(s, .Go(stops[n - 1]))))
 }
 
 /// The list leaves the bar where it is scrolled.
 @budget(max_heap_allocs: 0)
-priv fn list_edit(s: TabBar, touch: TabTouch) -> TabEdit { TabEdit { touch, left: s.left, seen: s.seen } }
+priv fn list_edit(s: TabBar, touch: TabTouch, keys: bool = false) -> TabEdit { TabEdit { touch, left: s.left, seen: s.seen, keys } }
 
 priv fn tab_rows<Msg>(mut v: ui.View<Msg>, s: TabBar, tabs: [Tab], open: Option<u64>, w: f32, below: ui.Id, on: |TabEdit| -> Msg) {
     let lines: Vec<Line> = [.Item(i) for i in 0..tabs.len()]
     let height = std.num.min<u64>(tabs.len(), LISTED).to_f32() * LOW
     let scrolls = tabs.len() > LISTED
     let shape = Layout { head: GROUP, item: LOW, bar: if scrolls { w - BAR } else { w } }
-    let now = seen(lines, shape, s.list, height)
-    let at = s.list.marked(tabs.len())
+    let rows = s.rows(tabs)
+    let now = seen(lines, shape, rows, height)
+    let at = rows.marked(tabs.len())
     clipped(mut v, "tabs", w, height) { mut v =>
         surface(mut v, "ground", w, height) { mut v =>
-            for r in now.strips { row_of_tab(mut v, r.y - now.top, shape.bar, tabs[r.first], open == .Some(tabs[r.first].id), s.list.lights(r.first)) }
+            for r in now.strips { row_of_tab(mut v, r.y - now.top, shape.bar, tabs[r.first], open == .Some(tabs[r.first].id), rows.lights(r.first)) }
         }
         v.decorative()
         v.list("list", ui.Box { w: .Fixed(shape.bar), h: .Fixed(height) }, now.list()) { mut v =>
@@ -654,14 +701,14 @@ priv fn tab_rows<Msg>(mut v: ui.View<Msg>, s: TabBar, tabs: [Tab], open: Option<
                 if tabs[r.first].mark.len() > 0 { for k in 0..6u64 { px(mut v, 0.0, y + k.to_f32(), 6.0 - k.to_f32(), 1.0, .Green) } }
                 if at == .Some(r.first) { key_line(mut v, 0.0, y, LOW) }
             }
-            scroll_bar(mut v, w - 7.0, now, s.list.drag is .Bar(_))
+            scroll_bar(mut v, w - 7.0, now, rows.drag is .Bar(_))
         }
         v.decorative()
     }
     v.on_input { move ev =>
-        match list_input(s, tabs, lines, shape, now, below, move ev) { .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass }
+        match list_input(s, rows, tabs, lines, shape, now, below, move ev) { .Send(e) => .Send(on(e)), .Take => .Take, .Pass => .Pass }
     }
-    let i = s.list.line(tabs.len()) ?? 0
+    let i = rows.line(tabs.len()) ?? 0
     let words = tab_words(tabs[i], i, tabs.len(), open == .Some(tabs[i].id))
     v.describe(0, "All tabs: $words")
 }
@@ -687,23 +734,26 @@ priv fn row_of_tab<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, t: Tab, open: bool,
 }
 
 /// The rows scroll and walk like any long list. What is left is to turn a line into a tab.
-priv fn list_input(s: TabBar, tabs: [Tab], lines: [Line], shape: Layout, now: Seen, below: ui.Id, move ev: ui.InputEvent) -> ui.Reply<TabEdit> {
+priv fn list_input(s: TabBar, rows: Rows, tabs: [Tab], lines: [Line], shape: Layout, now: Seen, below: ui.Id, move ev: ui.InputEvent) -> ui.Reply<TabEdit> {
     let last = tabs.len() - 1
-    let at = s.list.line(tabs.len()) ?? 0
+    let at = rows.line(tabs.len()) ?? 0
+    let plain = plain_key(ev).is_some()
     match ev.kind {
-        .Key { key: .Delete, repeat } | .Key { key: .Backspace, repeat } => return if repeat { .Take } else { .Send(list_edit(s, list_close(tabs, at))) }
-        .Key { key: .Space, repeat } => return if repeat { .Take } else { .Send(list_edit(s, .Open(tabs[at].id))) }
-        .Key { key: .Down, .. } if at == last => return .Send(list_edit(s, .Go(below)))
+        .Key { key: .Delete, repeat } | .Key { key: .Backspace, repeat } if plain => return if repeat { .Take } else { .Send(list_edit(s, list_close(tabs, at), true)) }
+        .Key { key: .Space, repeat } if plain => return if repeat { .Take } else { .Send(list_edit(s, .Open(tabs[at].id), true)) }
+        .Key { key: .Escape, .. } if plain && rows.drag is .None => return .Send(list_edit(s, .List(.None), true))
+        .Key { key: .Down, .. } if at == last && plain => return .Send(list_edit(s, .Go(below)))
         .Down { .. } => ev.mods = ui.Mods {}
         _ => {}
     }
     let under: Option<(u64, Zone)> = if now.at(ev.y) is .Some(r) { .Some((r.first, if ev.x >= shape.bar - CROSS { .Act } else { .Body })) } else { .None }
-    match rows_input(s.list, lines, shape, now, false, under, false, ev) {
+    match rows_input(rows, lines, shape, now, false, under, false, ev) {
         .Send(e) => match e.touch {
-            .Open(i) => .Send(list_edit(s, .Open(tabs[i].id)))
+            .Open(i) => .Send(list_edit(s, .Open(tabs[i].id), e.keys))
             .Act(i) => .Send(list_edit(s, list_close(tabs, i)))
             .Tick { .. } | .TickAll | .Flip(_) | .Fold(_) | .Sort(_) => .Take
-            _ => .Send(list_edit(s, .Rows(e)))
+            .Cursor { line, .. } => .Send(list_edit(s, .Rows(e, id_at(tabs, line))))
+            _ => .Send(list_edit(s, .Rows(e, .None)))
         }
         .Take => .Take
         .Pass => .Pass

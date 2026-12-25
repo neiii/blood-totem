@@ -178,3 +178,11 @@ test "the keyboard's outline is on the chosen card, or on the first" {
         }
     }
 }
+
+test "a press on one card never chooses another" {
+    let s = State { choices: choices(["A", "B", "C"]), chosen: .Some(0) }
+    let w = open(s)
+    send(mut w, mut s, .Down { x: 160.0, y: 60.0 })
+    send(mut w, mut s, .Up { x: 270.0, y: 60.0 })
+    assert s.did == [.Pick(1)]
+}

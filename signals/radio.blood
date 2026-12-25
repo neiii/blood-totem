@@ -139,8 +139,8 @@ priv fn radio_words(label: str, choices: [Choice], chosen: Option<u64>) -> str {
 @budget(max_heap_allocs: 0)
 priv fn radio_input(choices: [Choice], d: Deck, chosen: Option<u64>, ev: ui.InputEvent) -> ui.Reply<u64> {
     let to: u64 = match ev.kind {
-        .Down { button: .Left, .. } => return .Take
-        .Up { button: .Left } => match d.at(ev.x, ev.y) { .Some(i) => i, .None => return .Take }
+        // At once, because by the time the button comes up the pointer may be on another card.
+        .Down { button: .Left, .. } => match d.at(ev.x, ev.y) { .Some(i) => i, .None => return .Take }
         .Key { repeat, .. } => {
             let .Some(k) = plain_key(ev) else { return .Pass }
             if choices.len() == 0 { return .Pass }
