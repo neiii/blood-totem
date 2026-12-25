@@ -75,6 +75,10 @@ pub struct Toasts {
     /// `by_key` holds a toast.
     keys: Option<u64> = .None
     by_key: bool = false
+    /// A press on a toast brings the keyboard next.
+    tapped: bool = false
+    /// The one a key brought the keyboard to last, for the step from a toast to its own buttons.
+    from: Option<u64> = .None
     /// The one that had the keyboard is gone.
     moved: bool = false
 }
@@ -98,7 +102,7 @@ enum Due {
 pub struct ToastsEdit { id: u64, does: ToastTouch, key: bool = false }
 
 @derive(Copy, Eq, Show)
-enum ToastTouch { Over(bool), Tap(bool), Focus(bool), Tab, Close, Press(u64), Time }
+enum ToastTouch { Over(bool), Tap(bool), Focus(bool), Button, Close, Press(u64), Time }
 
 /// What is left for the app to do.
 @derive(Copy, Eq, Show)
@@ -124,7 +128,7 @@ pub fn Toasts.show(mut t: Toasts, move toast: Toast) -> u64 {
     if old is .Some(i) {
         t.forget(t.all[i].id, false)
         // One that is out of view would hide the news with it.
-        if i >= t.first() { t.all[i] = move new; return id }
+        if i >= t.first() { t.all[i] = move new; t.let_go(); return id }
         let _ = t.all.try_remove(i)
     }
     t.all.push(move new)
@@ -134,6 +138,9 @@ pub fn Toasts.show(mut t: Toasts, move toast: Toast) -> u64 {
         let .Some(i) = oldest else { break }
         t.take(i, false)
     }
+    // One that is pushed out of view can't report that the pointer or the keyboard leaves it.
+    for i in 0..t.first() { t.forget(t.all[i].id, false) }
+    t.let_go()
     id
 }
 
@@ -158,18 +165,25 @@ pub fn Toasts.apply(mut t: Toasts, e: ToastsEdit) -> ToastChange {
         .Tap(cross) => {
             t.pointer = .Some(e.id)
             t.pressed = if cross { .Some(e.id) } else { .None }
+            t.tapped = true
             t.by_key = false
             .None
         }
         .Focus(on) => {
-            // Under the pointer it came with a click. If it was Tab after all, that key says so when it comes up.
-            if on { t.keys = .Some(e.id); t.by_key = t.pointer != .Some(e.id) } else if t.keys == .Some(e.id) { t.keys = .None; t.by_key = false }
+            if on { t.come(e.id, !t.tapped) } else if t.keys == .Some(e.id) {
+                t.from = if t.by_key { t.keys } else { .None }
+                t.keys = .None
+                t.by_key = false
+            }
+            t.tapped = false
             t.let_go()
             .None
         }
-        .Tab => { t.by_key = t.keys.is_some(); .None }
-        .Close => { t.take(i, e.key); .Closed { id: e.id, about } }
-        .Press(button) => { t.take(i, e.key); .Press { id: e.id, about, button } }
+        // A button can't say that it was clicked. With the pointer on its toast it probably was, unless a key had
+        // come as far as the toast.
+        .Button => { t.come(e.id, t.pointer != .Some(e.id) || t.from == .Some(e.id)); .None }
+        .Close => { t.by_key = false; t.take(i, e.key); .Closed { id: e.id, about } }
+        .Press(button) => { t.by_key = false; t.take(i, e.key); .Press { id: e.id, about, button } }
         .Time => {
             if t.is_held() { t.all[i].time = .Late; return .None }
             t.take(i, false)
@@ -239,14 +253,20 @@ priv fn Toasts.take(mut t: Toasts, i: u64, key: bool) {
     t.let_go()
 }
 
-/// The toast `id` is going. The keyboard goes on to another one only if it was in use there.
+@budget(max_heap_allocs: 0)
+priv fn Toasts.come(mut t: Toasts, id: u64, by_key: bool) { t.keys = .Some(id); t.by_key = by_key; t.from = .None }
+
+/// The toast `id` is going, or going out of view. The keyboard goes on to another one only if it was in use
+/// there: `key` says that it was what closed it.
 @budget(max_heap_allocs: 0)
 priv fn Toasts.forget(mut t: Toasts, id: u64, key: bool) {
     if t.pointer == .Some(id) { t.pointer = .None }
-    if t.pressed == .Some(id) { t.pressed = .None }
+    if t.pressed == .Some(id) { t.pressed = .None; t.tapped = false }
+    if t.from == .Some(id) { t.from = .None }
     if t.keys == .Some(id) {
-        t.moved = key || t.by_key
+        if key || t.by_key { t.moved = true }
         t.keys = .None
+        t.tapped = false
         t.by_key = false
     }
 }
@@ -311,7 +331,7 @@ priv fn toast_box<Msg>(mut v: ui.View<Msg>, id: u64, t: Toast, pressed: bool, on
     v.end(move side)
     v.end(move line)
     v.end(move group)
-    v.on_click(on(ToastsEdit { id, does: .Close }))
+    v.on_click(on(ToastsEdit { id, does: .Close, key: true }))
     v.on_input { move ev => toast_input(ev, id, w, pressed, on) }
     let words = toast_words(t)
     and_say(mut words, "close")
@@ -349,9 +369,8 @@ priv fn toast_buttons<Msg>(mut v: ui.View<Msg>, id: u64, names: [str], room: f32
             action_with(mut v, "b$b", names[b], Action {}, on(ToastsEdit { id, does: .Press(b) })) { mut v =>
                 v.on_input { move ev =>
                     match ev.kind {
-                        .Focus => .Send(on(ToastsEdit { id, does: .Focus(true) }))
+                        .Focus => .Send(on(ToastsEdit { id, does: .Button }))
                         .Blur => .Send(on(ToastsEdit { id, does: .Focus(false) }))
-                        .KeyUp { key: .Tab } => .Send(on(ToastsEdit { id, does: .Tab }))
                         .Key { key: .Enter, repeat } | .Key { key: .Space, repeat } if plain_key(ev).is_some() => if repeat { .Take } else { .Send(on(ToastsEdit { id, does: .Press(b), key: true })) }
                         _ => if plain_key(ev) is .Some(.Escape) { .Send(on(ToastsEdit { id, does: .Close, key: true })) } else { .Pass }
                     }
@@ -374,7 +393,6 @@ priv fn toast_input<Msg>(ev: ui.InputEvent, id: u64, w: f32, pressed: bool, on: 
         .Up { .. } => if pressed && cross { .Close } else { .Over(inside) }
         .Focus => .Focus(true)
         .Blur => .Focus(false)
-        .KeyUp { key: .Tab } => .Tab
         .Key { repeat, .. } => match plain_key(ev) {
             .Some(.Escape) | .Some(.Delete) | .Some(.Backspace) | .Some(.Enter) | .Some(.Space) => {
                 if repeat { return .Take }

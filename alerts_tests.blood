@@ -482,3 +482,50 @@ test "a slab and a wave without an end are cut somewhere" {
     let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, endless)
     assert w.slab.v.decl.strokes.len() < 10_000
 }
+
+test "a toast that is pushed out of view holds nothing" {
+    for by_key in [false, true] {
+        let s = State {}
+        let w = open(s)
+        let a = show(mut w, mut s, bad("a"))
+        for x in ["b", "c"] { let _ = show(mut w, mut s, bad(x)) }
+        let r = rect(w, toast(a))
+        if by_key { send(mut w, mut s, .Focus { id: toast(a) }) } else { send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 9.0 }) }
+        let d = show(mut w, mut s, bad("d"))
+        assert !is_there(w, a) && !s.toasts.is_held() || by_key && w.focused() == toast(d)
+        send(mut w, mut s, .Focus { id: ui.key("root").child("behind") })
+        send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+        let e = show(mut w, mut s, done("e"))
+        until(mut w, mut s, 0, 7000)
+        assert !is_there(w, e)
+    }
+}
+
+test "Tab holds the toast it comes to, wherever the pointer rests" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Done, head: "a", buttons: ["OK"] })
+    let r = rect(w, toast(a))
+    send(mut w, mut s, .Focus { id: ui.key("root").child("behind") })
+    send(mut w, mut s, .Move { x: r.x + 40.0, y: r.y + 9.0 })
+    press(mut w, mut s, .Tab)
+    assert w.focused() == toast(a)
+    press(mut w, mut s, .Tab)
+    assert w.focused() == button(a, 0, 0)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 0, 12_000)
+    assert is_there(w, a)
+}
+
+test "a key that comes up on a clicked toast says nothing" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let r = rect(w, toast(a))
+    click(mut w, mut s, r.x + 40.0, r.y + 9.0)
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 8, a: 9, b: 0, t_ns: 0 }
+    let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut s, draw, on)
+    until(mut w, mut s, 0, 9000)
+    assert !is_there(w, a)
+}

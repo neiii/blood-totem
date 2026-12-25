@@ -254,9 +254,9 @@ fn TabBar.scrolled(s: TabBar, l: TabLayout, tabs: [Tab], open: Option<u64>) -> f
 /// The tab the keyboard is on. It starts on the open one, and goes there when the app opens another.
 @budget(max_heap_allocs: 0)
 fn TabBar.place(s: TabBar, tabs: [Tab], open: Option<u64>) -> u64 {
-    if open == s.seen && s.at is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
-    if open is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
-    0
+    let there: Option<u64> = if open is .Some(id) { tab_place(tabs, id) } else { .None }
+    if (open == s.seen || there is .None) && s.at is .Some(id) && tab_place(tabs, id) is .Some(i) { return i }
+    there ?? 0
 }
 
 /// Keeps the state of the bar and its list current, and returns what is left for the app to do.
@@ -270,12 +270,16 @@ pub fn TabBar.apply(mut s: TabBar, e: TabEdit) -> TabChange {
         _ => {}
     }
     s.left = e.left
-    if s.seen != e.seen { s.at = e.seen }
+    // With nothing open the keyboard stays where it was.
+    if s.seen != e.seen && e.seen.is_some() { s.at = e.seen }
     s.seen = e.seen
     s.look = .None
+    let from_list = s.listed
+    if !(e.touch is .Focus(_)) { s.quiet = false }
     let change = s.touched(e)
-    // Closed from the keyboard, the bar shows where that is now.
-    if e.keys && !s.listed { s.keys = true; s.quiet = false }
+    // A key on the bar shows where the keyboard is, also right after a click. From the list the keyboard has yet
+    // to come back, and `Focus` says when it does.
+    if e.keys && !from_list && !s.listed && s.at.is_some() { s.keys = true }
     change
 }
 
@@ -313,14 +317,14 @@ priv fn TabBar.touched(mut s: TabBar, e: TabEdit) -> TabChange {
             s.drag = .None
             // Without tabs the bar may go away, and with it the pointer's leaving.
             s.kept = if next is .None { .None } else { kept }
-            if next is .None { s.over = .None }
+            if next is .None { s.over = .None; s.keys = false }
             if s.listed_at == .Some(id) { s.listed_at = next }
             if s.at == .Some(id) || e.keys && !s.listed { s.at = next; s.look = next }
             if next is .None { s.listed = false }
             .Close(id)
         }
         .CloseOthers(id) => { s.shut(e.keys); s.at = .Some(id); .CloseOthers(id) }
-        .CloseAll => { s.listed = false; s.at = .None; s.kept = .None; s.over = .None; .CloseAll }
+        .CloseAll => { s.listed = false; s.keys = false; s.at = .None; s.kept = .None; s.over = .None; .CloseAll }
         .List(open) => {
             s.drag = .None
             let .Some((i, id)) = open else { s.shut(e.keys); return .None }
@@ -385,6 +389,8 @@ priv fn TabBar.pull(mut s: TabBar) {
 /// it, Alt with Left or Right moves it, and Down opens the list.
 pub fn tab_bar<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TabBar, tabs: [Tab], open: Option<u64>, width: f32, on: |TabEdit| -> Msg) {
     let place: Option<u64> = if open is .Some(id) { tab_place(tabs, id) } else { .None }
+    // One that isn't among the tabs counts as none.
+    let open: Option<u64> = if place.is_some() { open } else { .None }
     let l = tab_layout(tabs.len(), place, width, s.kept)
     let left = s.scrolled(l, tabs, open)
     let mark: Option<u64> = if s.keys && tabs.len() > 0 { .Some(s.place(tabs, open)) } else { .None }
@@ -527,8 +533,6 @@ priv fn bar_input(s: TabBar, tabs: [Tab], open: Option<u64>, l: TabLayout, left:
         .Key { .. } => bar_key(s, tabs, open, left, ev)
         .Focus => bar_ask(.Focus(id_at(tabs, s.place(tabs, open))), left, open)
         .Blur => bar_ask(.Focus(.None), left, open)
-        // Tab came here while the pointer had pressed something, or the window was away.
-        .KeyUp { key: .Tab } => if s.keys || tabs.len() == 0 { .Pass } else { bar_ask(.Focus(id_at(tabs, s.place(tabs, open))), left, open) }
         _ => bar_pointer(s, tabs, open, l, left, ev)
     }
 }

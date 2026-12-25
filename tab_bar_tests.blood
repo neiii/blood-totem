@@ -602,3 +602,57 @@ test "a middle click during a drag calls the drag off, and counts for the tab un
     middle(mut w, mut s, on_tab(s, 2), 10.0)
     assert s.did == ["close 3"] && s.bar.drag is .None && order(s) == "1 2 4"
 }
+
+/// Another app: it goes to its page when a tab opens.
+fn on_page(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let was = s.did.len()
+    let out = on(mut s, move msg, move cmds)
+    if s.did.len() > was && s.did[was].starts_with("open") { out.focus(root().child("page").child("behind")) }
+    move out
+}
+
+test "a bar without the keyboard shows no mark" {
+    let s = many(5, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Down)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, on_page)
+    step(mut w, s)
+    assert s.open == .Some(2) && w.focused() == root().child("page").child("behind") && marked(s) == 0
+    // Everything closed by key, and then something new.
+    for way in [0u64, 1] {
+        let s = many(1, 1)
+        let w = open(s)
+        focus(mut w, mut s)
+        press(mut w, mut s, .Down)
+        if way == 0 { send(mut w, mut s, .Focus { id: totem.entry_of(list(), "all") }); press(mut w, mut s, .Enter) } else { press(mut w, mut s, .Delete) }
+        assert s.tabs.len() == 0
+        s.tabs = many(3, 0).tabs
+        step(mut w, s)
+        assert marked(s) == 0
+    }
+}
+
+test "the mark goes to the next tab, also when the app opens none" {
+    let s = many(5, 3)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Delete)
+    assert marked(s) == 4
+    let s = many(5, 3)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Delete)
+    s.open = .None
+    step(mut w, s)
+    assert marked(s) == 4
+    press(mut w, mut s, .Right)
+    assert marked(s) == 5
+    // An `open` that names no tab counts as none.
+    s.open = .Some(77)
+    step(mut w, s)
+    assert marked(s) == 5
+    press(mut w, mut s, .Left)
+    assert marked(s) == 4
+}

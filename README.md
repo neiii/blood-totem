@@ -238,7 +238,7 @@ totem.tab_list(mut v, "all", s.bar, s.tabs, s.open, 400.0, 40.0, 300.0) { e => .
 | Left, Right, Home, End | Go to a tab without opening it |
 | The button with the number, or Down | Open the list of all tabs |
 
-The list is a menu, so draw it last. In Blood 0.0.22 the windows of `ui` only pass on left clicks. The middle click is ready for when they send it.
+If you ever clear the tabs yourself, set `s.bar = totem.TabBar {}` too, because the bar can't tell. The list is a menu, so draw it last. In Blood 0.0.22 the windows of `ui` only pass on left clicks. The middle click is ready for when they send it.
 
 On a Mac, Cmd+W closes the window. Open it with `ui.SurfaceMode.Standard { tabbed: true }` to use the key for tabs.
 
