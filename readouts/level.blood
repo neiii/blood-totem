@@ -207,15 +207,16 @@ priv fn meter_parts<Msg>(mut v: ui.View<Msg>, level: f64, opts: Meter) {
             let (from, length) = segment(i, opts.segmented)
             if vertical { px(mut v, 0.0, TRACK - from - length, 10.0, length, .Line) } else { px(mut v, from, 0.0, length, 10.0, .Line) }
         }
+        let ink = fill_of(v, .Blue)
         screen(mut v, "lit", w, h) { mut c =>
             for i in 0..cells {
                 let (from, length) = segment(i, opts.segmented)
                 let on = std.num.clamp<f32>(lit - from, 0.0, length)
                 if vertical {
                     let top = TRACK - from - on
-                    dither(mut c, 0.0, top, 10.0, on, 1.0, top.to_u64() % 2, Tone.Blue.color())
+                    dither(mut c, 0.0, top, 10.0, on, 1.0, top.to_u64() % 2, ink)
                 } else {
-                    dither(mut c, from, 0.0, on, 10.0, 1.0, from.to_u64() % 2, Tone.Blue.color())
+                    dither(mut c, from, 0.0, on, 10.0, 1.0, from.to_u64() % 2, ink)
                 }
             }
         }
@@ -294,7 +295,8 @@ pub fn live<Msg>(mut v: ui.View<Msg>, key: str, state: Activity, word: bool) {
     }
     surface(mut v, key, if word { 132.0 } else { 96.0 }, 15.0) { mut v =>
         if word { tight(mut v, 100.0, 1.0, name, tone) }
-        screen(mut v, "strip", 96.0, 13.0) { mut c => dither(mut c, 0.0, 1.0, 96.0, 12.0, 2.0, 1, strip_tone.color()) }
+        let ink = fill_of(v, strip_tone)
+        screen(mut v, "strip", 96.0, 13.0) { mut c => dither(mut c, 0.0, 1.0, 96.0, 12.0, 2.0, 1, ink) }
         speak(mut v, name)
     }
 }
@@ -393,7 +395,7 @@ priv fn keycap_width(text: str) -> f32 { width_of(text) + 14.0 }
 priv fn keycap<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone, inset: f32, off: bool) -> f32 {
     let w = keycap_width(text)
     dab(mut v, x, y, w, 22.0, tone, off)
-    ink(mut v, x + inset, y + 5.0, text, .Ink)
+    ink_on(mut v, x + inset, y + 5.0, text, tone)
     w
 }
 
@@ -419,7 +421,7 @@ priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding, off: bo
     let at = x
     let tone = b.face.tone()
     if b.channel.len() > 0 {
-        ink_in(mut v, at, y + 5.0, b.channel, Tone.Muted.shade(off), CELL)
+        ink_in(mut v, at, y + 5.0, b.channel, .Text(.Muted), off, CELL)
         at += width_of(b.channel) + 4.0
     }
     match b.input {
@@ -433,7 +435,7 @@ priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding, off: bo
                 if i > 0 {
                     at += 4.0
                     if b.input == .Chord {
-                        ink_in(mut v, at, y + 5.0, "+", Tone.Muted.shade(off), CELL)
+                        ink_in(mut v, at, y + 5.0, "+", .Text(.Muted), off, CELL)
                         at += CELL + 4.0
                     }
                 }
@@ -442,16 +444,16 @@ priv fn binding_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, b: Binding, off: bo
             }
         }
     }
-    if b.action.len() > 0 { ink_in(mut v, at + 4.0, y + 5.0, b.action, Tone.Paper.shade(off), CELL) }
+    if b.action.len() > 0 { ink_in(mut v, at + 4.0, y + 5.0, b.action, .Text(.Paper), off, CELL) }
 }
 
 priv fn face_symbol<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, face: Face, off: bool) {
     dab(mut v, x, y, 22.0, 22.0, face.tone(), off)
     match face {
-        .Blue => sprite(mut v, x, y, totem.art.FACE_CROSS_INK, .Ink)
-        .Green => sprite(mut v, x, y, totem.art.FACE_TRIANGLE_INK, .Ink)
-        .Red => sprite(mut v, x, y, totem.art.FACE_CIRCLE_INK, .Ink)
-        .Pink => sprite(mut v, x, y, totem.art.FACE_SQUARE_INK, .Ink)
+        .Blue => stamp_on(mut v, x, y, totem.art.FACE_CROSS_INK, face.tone(), false)
+        .Green => stamp_on(mut v, x, y, totem.art.FACE_TRIANGLE_INK, face.tone(), false)
+        .Red => stamp_on(mut v, x, y, totem.art.FACE_CIRCLE_INK, face.tone(), false)
+        .Pink => stamp_on(mut v, x, y, totem.art.FACE_SQUARE_INK, face.tone(), false)
     }
 }
 
@@ -482,11 +484,11 @@ pub fn face_keys<Msg>(mut v: ui.View<Msg>, key: str, keys: [FaceKey], title: str
     surface(mut v, key, w, h) { mut v =>
         if titled {
             px(mut v, 0.0, 4.0, left - 4.0, 14.0, .Paper)
-            tight(mut v, 2.0, 4.0, title, .Ink)
+            tight_on(mut v, 2.0, 4.0, title, .Paper)
         }
         let x = left
         for k in keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone(), if legend { 6.0 } else { 7.0 }, false) }
-        for i in 0..lines.len() { ink_in(mut v, 0.0, 29.0 + i.to_f32() * 15.0, lines[i], Tone.Muted.color(), 7.88) }
+        for i in 0..lines.len() { ink_in(mut v, 0.0, 29.0 + i.to_f32() * 15.0, lines[i], .Text(.Muted), false, 7.88) }
         speak(mut v, spelled)
     }
 }

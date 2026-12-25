@@ -17,12 +17,16 @@ const GROUP: f32 = 23.0
 /// One line of 11-point text as a single mark, in the copy of the font that has the tracking built
 /// in. `ink` spends a mark on every character, which a long table can't afford. Give it whole points,
 /// and the letters are sharp on any display.
-fn say<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, tone: Tone, right: bool = false) {
+fn say<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, tone: Tone, right: bool = false) { say_in(mut v, x, y, w, text, .Text(tone), right) }
+
+/// `say` with its own pen.
+fn say_in<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, pen: Pen, right: bool = false) {
     if !(w >= CELL) || text.len() == 0 { return }
     let short = fit(text, (w / CELL).to_u64())
     // Every letter has a point of air after it. At the right end it hangs over.
     let at = if right { x + w - width_of(short) + 1.0 } else { x }
-    let _ = v.paint_text(short, ui.PaintText { at: ui.Rect.new(at, y - LEAN, w + CELL, LINE), color: tone.color(), font: ui.Font.sized(11.0, FIELD_FACE) })
+    let color = pen.shade(v, false)
+    let _ = v.paint_text(short, ui.PaintText { at: ui.Rect.new(at, y - LEAN, w + CELL, LINE), color, font: ui.Font.sized(11.0, FIELD_FACE) })
 }
 
 /// Clear text over a line, for screen readers.
@@ -42,6 +46,24 @@ fn and_say(mut words: str, more: str) {
 /// A tick box or a lamp: solid when it is on, an outline when it isn't.
 fn cube<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, lit: Tone, unlit: Tone) {
     if on { px(mut v, x, y, BOX, BOX, lit) } else { outline(mut v, x, y, BOX, BOX, unlit) }
+}
+
+/// `cube` on top of an area in `ground`.
+fn cube_on<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool, ground: Tone) {
+    if on { dab_on(mut v, x, y, BOX, BOX, ground, false); return }
+    let edge = on_of(v, ground)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, BOX, BOX), fill: ui.Color.clear(), border_w: 1.0, border_color: edge })
+}
+
+/// Where the keyboard is, as a line or an outline. In the letters' blue, which can be seen on any ground.
+fn key_line<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, h: f32) {
+    let ink = text_of(v, .Blue)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, h), fill: ink })
+}
+
+fn key_frame<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32) {
+    let ink = text_of(v, .Blue)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: ink })
 }
 
 /// The rail at the right edge and its thumb, which lights up while it is `held`. They are only there
@@ -75,7 +97,7 @@ fn head_art<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, head: Line, over: bool) {
     let .Head { name, note, action, ticked, folded } = head else { return }
     px(mut v, 0.0, y, w, GROUP, .Panel)
     px(mut v, 0.0, y, w, 1.0, .Line)
-    cube(mut v, EDGE, y + 7.0, ticked, .Paper, if over { .Muted } else { .Line })
+    cube(mut v, EDGE, y + 7.0, ticked, .Main, if over { .Muted } else { .Line })
     say(mut v, EDGE + 17.0, y + 5.0, CELL, if folded { "+" } else { "-" }, .Blue)
     let right = w - EDGE
     if action.len() > 0 {

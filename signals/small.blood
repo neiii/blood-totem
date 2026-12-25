@@ -18,7 +18,12 @@ pub enum Weight {
 }
 
 @derive(Copy, Eq, Show)
-pub struct Action { pub weight: Weight = .Normal, pub disabled: bool = false }
+pub struct Action {
+    pub weight: Weight = .Normal
+    pub disabled: bool = false
+    /// The coloured area it stands on, such as `.Amber` in a `notice` that warns.
+    pub over: Tone = .Ink
+}
 
 /// Height of `action`, `tick`, `lamp` and `entry`.
 const LOW: f32 = 19.0
@@ -30,11 +35,11 @@ pub fn action<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: Action, move 
     let w = width_of(name) + 32.0
     let off = opts.disabled
     let seat = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(LOW) })
-    layer(mut v, if opts.weight == .Default { DEFAULT } else { "idle" }, if off { .Always } else { .Idle }) { mut v => action_art(mut v, name, w, opts.weight, .Idle, off) }
+    layer(mut v, if opts.weight == .Default { DEFAULT } else { "idle" }, if off { .Always } else { .Idle }) { mut v => action_face(mut v, name, w, opts, .Idle) }
     if off { let _ = move msg; silent(mut v, name, "", 0) } else {
-        layer(mut v, "hover", .Hover) { mut v => action_art(mut v, name, w, opts.weight, .Hover, false) }
-        layer(mut v, "down", .Press) { mut v => action_art(mut v, name, w, opts.weight, .Press, false) }
-        press_area(mut v, name, .Blue, false, move msg) { mut _v => () }
+        layer(mut v, "hover", .Hover) { mut v => action_face(mut v, name, w, opts, .Hover) }
+        layer(mut v, "down", .Press) { mut v => action_face(mut v, name, w, opts, .Press) }
+        press_over(mut v, name, opts.over, move msg)
     }
     v.end(move seat)
 }
@@ -45,16 +50,35 @@ fn silent<Msg>(mut v: ui.View<Msg>, name: str, note: str, flags: u8) {
     v.describe(ui.DISABLED | flags, note)
 }
 
-priv fn action_art<Msg>(mut v: ui.View<Msg>, name: str, w: f32, weight: Weight, when: When, off: bool) {
-    let accent: Tone = if weight == .Danger { .Red } else { .Pink }
-    let solid = weight == .Default || when == .Press
-    if solid { dab(mut v, 0.0, 1.0, w, 17.0, if when == .Idle { .Paper } else { accent }, off) }
-    let bracket: Tone = if solid { .Ink } else { accent }
-    let text: Tone = if solid { .Ink } else if when == .Hover || weight == .Danger { accent } else { .Paper }
-    let y: f32 = if when == .Press { 4.0 } else { 3.0 }
-    ink_in(mut v, 4.0, y, "[", bracket.shade(off), CELL)
-    ink_in(mut v, 16.0, y, name, text.shade(off), CELL)
-    ink_in(mut v, w - 12.0, y, "]", bracket.shade(off), CELL)
+priv fn action_face<Msg>(mut v: ui.View<Msg>, name: str, w: f32, opts: Action, when: When) {
+    if opts.over == .Ink { action_art(mut v, name, w, opts, when) } else { action_over(mut v, name, w, opts, when) }
+}
+
+priv fn action_art<Msg>(mut v: ui.View<Msg>, name: str, w: f32, opts: Action, when: When) {
+    let off = opts.disabled
+    let accent: Tone = if opts.weight == .Danger { .Red } else { .Pink }
+    let solid = opts.weight == .Default || when == .Press
+    let ground: Tone = if when == .Idle { .Main } else { accent }
+    if solid { dab(mut v, 0.0, 1.0, w, 17.0, ground, off) }
+    let bracket: Pen = if solid { .On(ground) } else { .Text(accent) }
+    let text: Pen = if solid { .On(ground) } else if when == .Hover || opts.weight == .Danger { .Text(accent) } else { .Text(.Paper) }
+    action_words(mut v, name, w, if when == .Press { 4.0 } else { 3.0 }, bracket, text, off)
+}
+
+priv fn action_words<Msg>(mut v: ui.View<Msg>, name: str, w: f32, y: f32, bracket: Pen, text: Pen, off: bool) {
+    ink_in(mut v, 4.0, y, "[", bracket, off, CELL)
+    ink_in(mut v, 16.0, y, name, text, off, CELL)
+    ink_in(mut v, w - 12.0, y, "]", bracket, off, CELL)
+}
+
+/// An action on a coloured area, in what stands out there. A light set may have no second colour to spare,
+/// so it says `Danger` with its words alone.
+priv fn action_over<Msg>(mut v: ui.View<Msg>, name: str, w: f32, opts: Action, when: When) {
+    let off = opts.disabled
+    let solid = opts.weight == .Default || when != .Idle
+    if solid { dab_on(mut v, 0.0, 1.0, w, 17.0, opts.over, off) }
+    let pen: Pen = if solid { .Fill(opts.over) } else { .On(opts.over) }
+    action_words(mut v, name, w, if when == .Press { 4.0 } else { 3.0 }, pen, pen, off)
 }
 
 /// A box to tick, with its words. `msg` asks for the other state.
@@ -68,7 +92,7 @@ priv fn marked<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, bulb: b
     press_area(mut v, label, .Blue, true, move msg) { mut v => v.describe_switch(on) }
     for over in [false, true] {
         layer(mut v, if over { "over" } else { "idle" }, if over { .Over } else { .Idle }) { mut v =>
-            cube(mut v, 4.0, 5.0, on, if bulb { .Green } else { .Paper }, if over { .Paper } else { .Muted })
+            cube(mut v, 4.0, 5.0, on, if bulb { .Green } else { .Main }, if over { .Paper } else { .Muted })
             ink(mut v, 21.0, 3.0, label, .Paper)
         }
     }
@@ -116,14 +140,15 @@ pub fn filters<Msg>(mut v: ui.View<Msg>, key: str, items: [Filter], on: |u64| ->
 @inline
 priv fn word<Msg>(mut v: ui.View<Msg>, i: u64, name: str, lit: bool, toggles: bool, move msg: Msg, keys: |mut ui.View<Msg>| -> ()) {
     let w = width_of(name) + 8.0
+    let ground: Tone = if toggles { .Chosen } else { .Front }
     v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(17.0) }) { mut v =>
         layer(mut v, "idle", .Idle) { mut v =>
-            if lit { px(mut v, 0.0, 0.0, w, 17.0, .Paper) }
-            ink(mut v, 4.0, 2.0, name, if lit { .Ink } else { .Muted })
+            if lit { px(mut v, 0.0, 0.0, w, 17.0, ground) }
+            ink_in(mut v, 4.0, 2.0, name, if lit { .On(ground) } else { .Text(.Muted) }, false, CELL)
         }
         layer(mut v, "over", .Over) { mut v =>
-            px(mut v, 0.0, 0.0, w, 17.0, if lit { .Paper } else { .Panel })
-            ink(mut v, 4.0, 2.0, name, if lit { .Ink } else { .Paper })
+            px(mut v, 0.0, 0.0, w, 17.0, if lit { ground } else { .Panel })
+            ink_in(mut v, 4.0, 2.0, name, if lit { .On(ground) } else { .Text(.Paper) }, false, CELL)
         }
         press_area(mut v, name, .Blue, false, move msg) { mut v =>
             if toggles { v.describe_switch(lit) } else { v.describe(if lit { ui.SELECTED } else { 0 }, "") }
@@ -137,11 +162,10 @@ priv fn word<Msg>(mut v: ui.View<Msg>, i: u64, name: str, lit: bool, toggles: bo
 pub fn search<Msg>(mut v: ui.View<Msg>, key: str, hint: str, text: str, width: f32, on: |move str| -> Msg) {
     let any = text.len() > 0
     control(mut v, key, width, 23.0) { mut v =>
+        let look = field_look(v, any)
         let style = v.style(ui.Style {
-            bg: .Some(Tone.Panel.color()), hover_bg: .Some(Tone.Panel.color()), pressed_bg: .Some(Tone.Panel.color())
-            border_w: 1.0, border: .Some(Tone.Line.color()), hover_border: .Some(Tone.Muted.color()), pressed_border: .Some(Tone.Blue.color())
-            color: .Some((if any { Tone.Paper } else { Tone.Muted }).color()), caret_ink: .Some(Tone.Blue.color())
             pad: ui.Insets { left: 7.0, top: 5.0, right: if any { 24.0 } else { 7.0 }, bottom: 5.0 }, font: ui.Font.sized(11.0, FIELD_FACE)
+            ..look
         })
         // In the same place as every other part's button, for `focus_of`.
         v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -168,8 +192,9 @@ pub enum Size { Big, Huge }
 pub fn title<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: Size) {
     let n: f32 = match size { .Big => 2.0, .Huge => 3.0 }
     let w = width_of(text) * n
+    let color = text_of(v, .Paper)
     surface(mut v, key, w, LINE * n) { mut v =>
-        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0 - LEAN, w + CELL * n, LINE * n), color: Tone.Paper.color(), font: ui.Font.sized(11.0 * n, FIELD_FACE) })
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0 - LEAN, w + CELL * n, LINE * n), color, font: ui.Font.sized(11.0 * n, FIELD_FACE) })
         speak(mut v, text)
     }
 }

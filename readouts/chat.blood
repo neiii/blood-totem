@@ -96,7 +96,7 @@ pub fn chat_output<Msg>(mut v: ui.View<Msg>, key: str, runs: [Run], opts: ChatOu
                     let title = fit(opts.header, ((inner - 70.0) / CELL).to_u64())
                     left = width_of(title) + 8.0
                     px(mut v, 0.0, 0.0, left, 15.0, .Paper)
-                    ink(mut v, 4.0, 1.0, title, .Ink)
+                    ink_on(mut v, 4.0, 1.0, title, .Paper)
                     left += 10.0
                 }
                 let right = inner
@@ -117,18 +117,19 @@ pub fn chat_output<Msg>(mut v: ui.View<Msg>, key: str, runs: [Run], opts: ChatOu
             for p in pieces {
                 let x = p.col.to_f32() * cell_w
                 let y = tops[p.row] + (line_h - block_h) / 2.0
-                let tone: Tone = .Paper
+                let pen: Pen = .Text(.Paper)
                 if p.face is .Some(face) {
                     match opts.highlight {
                         .Marker => {
                             px(mut v, x, y - 1.0, std.text.str_width(p.text).to_f32() * cell_w, block_h, face.tone())
-                            tone = .Ink
+                            pen = .On(face.tone())
                         }
-                        .Ink => tone = face.tone()
+                        .Ink => pen = .Text(face.tone())
                         .Off => {}
                     }
                 }
-                glyphs(mut v, x, y, p.text, tone.color(), size, cell_w, block_h)
+                let color = pen.shade(v, false)
+                glyphs(mut v, x, y, p.text, color, size, cell_w, block_h)
             }
             speak(mut v, all)
         }

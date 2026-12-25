@@ -16,48 +16,47 @@ const TIGHT: f32 = 7.875
 const DISABLED: f32 = 0.44
 priv const ZERO: std.text.Char = std.text.Char('0')
 
-/// The kit's inks. Components take a `Tone`, never a raw color.
+/// The kit's inks. Components take a `Tone`, never a raw color. The last six name what a colour is for, so
+/// that a `Theme` can set them apart. In the kit's own colours they look like `Paper`, and `Side` like `Ink`.
 @derive(Copy, Eq, Show)
-pub enum Tone { Paper, Muted, Line, Lift, Panel, Ink, Blue, Green, Red, Pink, Amber }
-
-@budget(max_heap_allocs: 0)
-pub fn Tone.color(t: Tone) -> ui.Color { ui.Color.from_rgb(t.rgb(), 1.0) }
-
-@budget(max_heap_allocs: 0)
-priv fn Tone.rgb(t: Tone) -> u32 {
-    match t {
-        .Paper => 0xecebe6
-        .Muted => 0x8a8a92
-        .Line => 0x3c3c44
-        .Lift => 0x24242e
-        .Panel => 0x101015
-        .Ink => 0x07070a
-        .Blue => 0x7aa8ff
-        .Green => 0x3ee0a8
-        .Red => 0xff5c5c
-        .Pink => 0xf08ccc
-        .Amber => 0xe6b450
-    }
+pub enum Tone {
+    Paper, Muted, Line, Lift, Panel, Ink, Blue, Green, Red, Pink, Amber
+    /// Ground of side panels.
+    Side
+    /// Title bar of a dialog and a card.
+    Head
+    /// The open row of a `table`, and a lit word of `filters`.
+    Chosen
+    /// The open tab, and the lit word of `tabs`.
+    Front
+    /// A `Default` button, a ticked box, a chosen radio dot, and the line along the open tab.
+    Main
+    /// Outline of a dialog, a menu and an open card.
+    Edge
 }
 
-/// The tone as an enabled or disabled control draws it. A disabled control is 44% ink over the
-/// kit's ground, mixed here so that overlapping shapes don't show through each other.
-@budget(max_heap_allocs: 0)
-fn Tone.shade(t: Tone, off: bool) -> ui.Color { t.on_ground(if off { DISABLED } else { 1.0 }) }
+/// Every tone, in order.
+pub const TONES: [Tone; 17] = [
+    .Paper, .Muted, .Line, .Lift, .Panel, .Ink, .Blue, .Green, .Red, .Pink, .Amber, .Side, .Head, .Chosen, .Front, .Main, .Edge
+]
 
-/// `amount` of the tone over the kit's ground, blended in sRGB as a browser does.
+/// The tone in the kit's own colours, whatever the theme. See `fill_of`, `text_of` and `on_of`.
 @budget(max_heap_allocs: 0)
-fn Tone.on_ground(t: Tone, amount: f32) -> ui.Color {
-    if amount >= 1.0 { return t.color() }
-    let ink = t.rgb()
-    let ground = Tone.Ink.rgb()
-    let out: u32 = 0
-    for shift in [16u32, 8, 0] {
-        let a = ((ink >> shift) & 255).to_f32()
-        let b = ((ground >> shift) & 255).to_f32()
-        out |= std.f32.round(b + (a - b) * ui.clamp01(amount)).to_u32() << shift
+pub fn Tone.color(t: Tone) -> ui.Color { ui.Color.from_rgb(t.plain().fill, 1.0) }
+
+/// What it is without a theme.
+@budget(max_heap_allocs: 0)
+fn Tone.plain(t: Tone) -> Shade { PLAIN.of(t) }
+
+priv const PLAIN: Theme = Theme {}
+
+/// Where it stands in `TONES`.
+@budget(max_heap_allocs: 0)
+fn Tone.place(t: Tone) -> u64 {
+    match t {
+        .Paper => 0, .Muted => 1, .Line => 2, .Lift => 3, .Panel => 4, .Ink => 5, .Blue => 6, .Green => 7, .Red => 8, .Pink => 9, .Amber => 10
+        .Side => 11, .Head => 12, .Chosen => 13, .Front => 14, .Main => 15, .Edge => 16
     }
-    ui.Color.from_rgb(out, 1.0)
 }
 
 /// Controller face-button color. On a gamepad: cross, triangle, circle, square.

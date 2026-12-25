@@ -133,7 +133,7 @@ priv fn grid_marks<Msg>(mut v: ui.View<Msg>, opts: Grid, off: bool) {
 
 /// Dotted lines every 16 points, leaving the axes clear. Draw it under the marks.
 priv fn dot_grid<Msg>(mut v: ui.View<Msg>, off: bool) {
-    let ink = Tone.Line.shade(off)
+    let ink = Pen.Fill(.Line).shade(v, off)
     screen(mut v, "dots", PLOT, PLOT) { mut c =>
         for i in 1..8u64 {
             if i == 4 { continue }
@@ -147,10 +147,11 @@ priv fn dot_grid<Msg>(mut v: ui.View<Msg>, off: bool) {
 /// Concentric thin circles, centred in a `side`-point square. The original's are pixel art, which
 /// would take over two thousand rectangles; these have the same radius, width and weight.
 priv fn rings<Msg>(mut v: ui.View<Msg>, side: f32, radii: [f32]) {
+    let ink = fill_of(v, .Muted).with_alpha(0.56)
     v.canvas_static("rings", ui.Size { w: side, h: side }) { mut c =>
         let center = ui.canvas.Pt.new(side / 2.0, side / 2.0)
         for r in radii {
-            c.arc(center, r, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle.plain(Tone.Muted.color().with_alpha(0.56)))
+            c.arc(center, r, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle.plain(ink))
         }
     }
     v.decorative()
@@ -247,7 +248,8 @@ pub struct Scope {
 /// A radar scope. Axes run from -64 to 64 with positive Y up.
 pub fn scope<Msg>(mut v: ui.View<Msg>, key: str, targets: [Target], opts: Scope) {
     clipped(mut v, key, PLOT, PLOT) { mut v =>
-        let back = v.style(ui.Style { bg: .Some(Tone.Ink.color()) })
+        let ground = fill_of(v, .Ink)
+        let back = v.style(ui.Style { bg: .Some(ground) })
         v.rect("back", ui.Box { w: .Fill, h: .Fill, style: back })
         if opts.grid { rings(mut v, PLOT, [55.83, 37.46, 18.48]) }
         surface(mut v, "marks", PLOT, PLOT) { mut v =>
@@ -274,7 +276,7 @@ pub fn scope<Msg>(mut v: ui.View<Msg>, key: str, targets: [Target], opts: Scope)
                     let x = if at.0 > CENTER { at.0 - 7.0 - w } else { at.0 + 8.0 }
                     let y = std.num.clamp<f32>(at.1 - 8.0, 1.0, 112.0)
                     px(mut v, x, y, w, 15.0, t.tone ?? t.kind.tone())
-                    ink(mut v, x + 2.0, y, t.tag, .Ink)
+                    ink_on(mut v, x + 2.0, y, t.tag, t.tone ?? t.kind.tone())
                 }
             }
             if opts.caption {

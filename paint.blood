@@ -7,6 +7,8 @@
 /// }
 /// ```
 ///
+/// On top of a coloured area, write with `ink_on`, so that a theme's letters can be read there.
+///
 /// Paint before declaring children: `ui` attaches marks only to a group that has none yet.
 namespace totem
 
@@ -47,13 +49,19 @@ pub fn px<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone) 
 /// One rectangle of a control that may be disabled.
 priv fn dab<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone, off: bool) {
     if !(w > 0.0 && h > 0.0) { return }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: tone.shade(off) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: Pen.Fill(tone).shade(v, off) })
 }
 
-/// One rectangle at `alpha`, mixed over the kit's dark ground.
+/// A mark on top of an area in `ground`.
+priv fn dab_on<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ground: Tone, off: bool) {
+    if !(w > 0.0 && h > 0.0) { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: Pen.On(ground).shade(v, off) })
+}
+
+/// One rectangle at `alpha`, mixed over the window's ground.
 pub fn px_faded<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone, alpha: f32) {
     if !(w > 0.0 && h > 0.0) { return }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: tone.on_ground(alpha) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: Pen.Fill(tone).on_ground(v, alpha) })
 }
 
 /// A one-pixel outline inside the box.
@@ -61,7 +69,7 @@ pub fn outline<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: T
 
 priv fn frame_in<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tone: Tone, off: bool) {
     let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: tone.shade(off)
+        at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: Pen.Fill(tone).shade(v, off)
     })
 }
 
@@ -75,13 +83,26 @@ priv fn stamp<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, runs: [[u8; 4]], tone: T
     }
 }
 
-/// Tracked 11-point text. `y` is the top of its 13-point line box.
-pub fn ink<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) {
-    ink_in(mut v, x, y, text, tone.color(), CELL)
+/// `stamp` on top of an area in `ground`.
+priv fn stamp_on<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, runs: [[u8; 4]], ground: Tone, off: bool) {
+    for r in runs {
+        dab_on(mut v, x + r[0].to_f32(), y + r[1].to_f32(), r[2].to_f32(), r[3].to_f32(), ground, off)
+    }
 }
 
-/// `ink` with its own colour and cell width.
-priv fn ink_in<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, color: ui.Color, cell: f32) {
+/// Tracked 11-point text. `y` is the top of its 13-point line box.
+pub fn ink<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) {
+    ink_in(mut v, x, y, text, .Text(tone), false, CELL)
+}
+
+/// `ink` on top of an area in `ground`, such as one from `px`.
+pub fn ink_on<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, ground: Tone) {
+    ink_in(mut v, x, y, text, .On(ground), false, CELL)
+}
+
+/// `ink` with its own pen and cell width, for something that may be disabled.
+priv fn ink_in<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, pen: Pen, off: bool, cell: f32) {
+    let color = pen.shade(v, off)
     // The baseline falls on a half point. At 1x a browser rounds it up the screen and `ui` down, so
     // lean a little. On a Retina display it is a whole pixel either way.
     glyphs(mut v, x, y - LEAN, text, color, 11.0, cell, LINE)
@@ -223,15 +244,22 @@ priv fn faces<Msg>(mut v: ui.View<Msg>, off: bool, active: bool, body: |mut ui.V
 }
 
 /// The clear button of a control. It owns the pointer, the accessible name and the keyboard focus
-/// outline, which is `ring`. With `wash` it also lights the control's ground under the pointer:
+/// outline, which is in the letters' colour of `ring`: on a light ground a bright line would be hard to see. With `wash` it also lights the control's ground under the pointer:
 /// drawn here and under the art, the light gives way to the outline of a focused control.
 priv fn hit<Msg>(mut v: ui.View<Msg>, label: str, ring: Option<Tone>, wash: bool, move msg: Msg) {
     let clear = ui.Color.clear()
+    let lit = if wash { fill_of(v, .Panel) } else { clear }
+    hit_in(mut v, label, lit, if ring is .Some(t) { text_of(v, t) } else { clear }, move msg)
+}
+
+/// `hit` with its two colours: under the pointer, and the outline of a focused control.
+priv fn hit_in<Msg>(mut v: ui.View<Msg>, label: str, lit: ui.Color, edge: ui.Color, move msg: Msg) {
+    let clear = ui.Color.clear()
     let style = v.style(ui.Style {
-        bg: .Some(clear), hover_bg: .Some(if wash { Tone.Panel.color() } else { clear }), pressed_bg: .Some(clear)
-        hover_border: .Some(if wash { Tone.Panel.color() } else { clear })
+        bg: .Some(clear), hover_bg: .Some(lit), pressed_bg: .Some(clear)
+        hover_border: .Some(lit)
         font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero()
-        border_w: 1.0, border: .Some(clear), pressed_border: .Some(if ring is .Some(t) { t.color() } else { clear })
+        border_w: 1.0, border: .Some(clear), pressed_border: .Some(edge)
     })
     v.button_box("action", label, .Fill, .Fill, style, move msg)
 }
@@ -246,6 +274,14 @@ priv fn press_area<Msg>(mut v: ui.View<Msg>, label: str, ring: Tone, wash: bool,
         hit(mut v, label, .Some(ring), wash, move msg)
         body(mut v)
     }
+}
+
+/// The `press_area` of an `action`, with an outline that can be seen on the area it stands on.
+priv fn press_over<Msg>(mut v: ui.View<Msg>, label: str, over: Tone, move msg: Msg) {
+    if over == .Ink { press_area(mut v, label, .Blue, false, move msg) { mut _v => () }; return }
+    let style = v.style(ui.Style { pressed_opacity: .Some(0.001), inherit_hover: true })
+    let edge = on_of(v, over)
+    v.stack("press", ui.Box { w: .Fill, h: .Fill, style }) { mut v => hit_in(mut v, label, ui.Color.clear(), edge, move msg) }
 }
 
 /// The key in an event, unless it belongs to a shortcut.

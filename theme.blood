@@ -1,0 +1,218 @@
+/// Colours an app can change while it runs.
+///
+/// ```blood
+/// fn draw(s: State, mut v: ui.View<Msg>) {
+///     totem.use_theme(mut v, s.theme)
+///     …
+/// }
+/// ```
+///
+/// Without `use_theme` everything keeps the kit's own colours. A `Tone` can't know the theme, so
+/// `Tone.color` always gives those. Where you have a `v`, ask `fill_of`, `text_of` or `on_of` instead.
+namespace totem
+
+/// One ink in a theme, as three colours, each `0xRRGGBB`.
+@derive(Copy, Eq, Show)
+pub struct Shade {
+    /// Areas, lines and marks.
+    pub fill: u32
+    /// Letters in this ink.
+    pub text: u32
+    /// Letters and marks on top of an area in this ink.
+    pub on: u32
+}
+
+/// A shade whose letters look like its areas.
+@budget(max_heap_allocs: 0)
+pub fn Shade.of(fill: u32, on: u32 = 0x07070a) -> Shade { Shade { fill, text: fill, on } }
+
+/// A whole set of colours. Every field starts as the kit's own, so name only what you change.
+@derive(Copy, Eq, Show)
+pub struct Theme {
+    /// A light window with dark letters.
+    pub light: bool = false
+    pub paper: Shade = Shade.of(0xecebe6, 0x07070a)
+    pub muted: Shade = Shade.of(0x8a8a92, 0x07070a)
+    pub line: Shade = Shade.of(0x3c3c44, 0xecebe6)
+    /// Ground of ticked rows, and of what waits for a picture.
+    pub lift: Shade = Shade.of(0x24242e, 0xecebe6)
+    pub panel: Shade = Shade.of(0x101015, 0xecebe6)
+    /// Ground of the window.
+    pub ink: Shade = Shade.of(0x07070a, 0xecebe6)
+    pub blue: Shade = Shade.of(0x7aa8ff, 0x07070a)
+    pub green: Shade = Shade.of(0x3ee0a8, 0x07070a)
+    pub red: Shade = Shade.of(0xff5c5c, 0x07070a)
+    pub pink: Shade = Shade.of(0xf08ccc, 0x07070a)
+    pub amber: Shade = Shade.of(0xe6b450, 0x07070a)
+    /// Ground of side panels.
+    pub side: Shade = Shade.of(0x07070a, 0xecebe6)
+    /// Title bar of a dialog and a card.
+    pub head: Shade = Shade.of(0xecebe6, 0x07070a)
+    /// The open row of a `table`, and a lit word of `filters`.
+    pub chosen: Shade = Shade.of(0xecebe6, 0x07070a)
+    /// The open tab, and the lit word of `tabs`.
+    pub front: Shade = Shade.of(0xecebe6, 0x07070a)
+    /// A `Default` button, a ticked box, a chosen radio dot, and the line along the open tab.
+    pub main: Shade = Shade.of(0xecebe6, 0x07070a)
+    /// Outline of a dialog, a menu and an open card.
+    pub edge: Shade = Shade.of(0xecebe6, 0x07070a)
+    /// Lies over the window behind a dialog.
+    pub scrim: u32 = 0x07070a
+    pub scrim_alpha: f32 = 0.72
+}
+
+/// The kit's light set.
+@budget(max_heap_allocs: 0)
+pub fn Theme.day() -> Theme {
+    let light: u32 = 0xfaf9f5
+    let dark: u32 = 0x17171c
+    let solid = Shade.of(dark, light)
+    Theme {
+        light: true
+        paper: solid, muted: Shade.of(0x5a5a62, light), line: Shade { fill: 0xcbc8bd, text: 0x5a5a62, on: dark }
+        lift: Shade.of(0xe0ddd3, dark), panel: Shade.of(0xeeece4, dark), ink: Shade.of(light, dark), side: Shade.of(0xf1efe8, dark)
+        blue: Shade.of(0x1f55c4, light), green: Shade.of(0x0b6847, light), red: Shade.of(0xb3262b, light)
+        pink: Shade.of(0x9c2873, light), amber: Shade.of(0x775200, light)
+        head: solid, chosen: solid, front: solid, main: solid, edge: solid
+        scrim: dark, scrim_alpha: 0.4
+    }
+}
+
+/// What the theme makes of one ink.
+@budget(max_heap_allocs: 0)
+pub fn Theme.of(t: Theme, tone: Tone) -> Shade {
+    match tone {
+        .Paper => t.paper
+        .Muted => t.muted
+        .Line => t.line
+        .Lift => t.lift
+        .Panel => t.panel
+        .Ink => t.ink
+        .Blue => t.blue
+        .Green => t.green
+        .Red => t.red
+        .Pink => t.pink
+        .Amber => t.amber
+        .Side => t.side
+        .Head => t.head
+        .Chosen => t.chosen
+        .Front => t.front
+        .Main => t.main
+        .Edge => t.edge
+    }
+}
+
+/// Fill and padding for the root of a window, or with `.Side` for a panel beside it.
+@budget(max_heap_allocs: 0)
+pub fn Theme.backdrop(t: Theme, pad: f32, ground: Tone = .Ink) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.from_rgb(t.of(ground).fill, 1.0)), pad: ui.Insets.all(pad) }
+}
+
+/// For `ui.Window.open` and `ui.Window.set_theme`, so that the title bar fits.
+@budget(max_heap_allocs: 0)
+pub fn Theme.window(t: Theme) -> ui.tokens.Theme { if t.light { .Light } else { .Dark } }
+
+/// Lets a theme be among the inputs of `ui.View.memo`. A memo around the kit's parts needs it there, or
+/// they keep their old colours.
+impl ui.Stamp for Theme {
+    @budget(max_heap_allocs: 0)
+    fn stamp(t: Theme) -> u64 {
+        let h: u64 = if t.light { 1 } else { 2 }
+        for tone in TONES {
+            let s = t.of(tone)
+            for part in [s.fill, s.text, s.on] { h = stir(h, part) }
+        }
+        stir(stir(h, t.scrim), t.scrim_alpha.to_bits())
+    }
+}
+
+/// One step of FNV-1a, on a whole word.
+@budget(max_heap_allocs: 0)
+priv fn stir(h: u64, part: u32) -> u64 { (h ^ part.to_u64()).wrapping_mul(1099511628211) }
+
+// A view has no room for a theme of its own, but it hands its list of styles to every scope, and to the
+// extra draws `ui` does to answer an input. So the theme travels at the start of that list: a style for each
+// tone, and one for the rest. No node uses them. Their numbers hold colours, which a float keeps exactly.
+
+/// Says which styles are the theme's.
+priv fn mark_of(i: u64) -> ui.Id { ui.key("totem:theme").index(i) }
+priv const MARKED: ui.Id = ui.key("totem:theme").index(0)
+/// Style 0 is always `ui`'s plain one.
+priv const FIRST: u64 = 1
+priv const REST: u64 = 18
+
+/// Draws everything after it in this window in the theme's colours. Call it first in `draw`, before any
+/// `v.style`. A window has one theme at a time.
+pub fn use_theme<Msg>(mut v: ui.View<Msg>, t: Theme) {
+    call_use_theme_first_in_draw(v.decl.styles.len() == FIRST)
+    for i in 0..TONES.len() {
+        let s = t.of(TONES[i])
+        let _ = v.decl.intern_style(ui.engine.NO_SLOT, ui.Style { focus_for: mark_of(i), radius: s.fill.to_f32(), border_w: s.text.to_f32(), shadow_blur: s.on.to_f32() })
+    }
+    let _ = v.decl.intern_style(ui.engine.NO_SLOT, ui.Style { focus_for: mark_of(TONES.len()), radius: t.scrim.to_f32(), shadow_alpha: t.scrim_alpha, squircle: t.light })
+}
+
+/// Named after what to do, because that is all a failure prints.
+@budget(max_heap_allocs: 0)
+priv fn call_use_theme_first_in_draw(ok: bool) requires ok { () }
+
+@budget(max_heap_allocs: 0)
+priv fn has_theme<Msg>(v: ui.View<Msg>) -> bool { v.decl.styles.len() > REST && v.decl.styles[FIRST].focus_for == MARKED }
+
+@budget(max_heap_allocs: 0)
+fn shade_of<Msg>(v: ui.View<Msg>, tone: Tone) -> Shade {
+    if !has_theme(v) { return tone.plain() }
+    let i = FIRST + tone.place()
+    Shade { fill: v.decl.styles[i].radius.to_u32(), text: v.decl.styles[i].border_w.to_u32(), on: v.decl.styles[i].shadow_blur.to_u32() }
+}
+
+/// The colour of areas, lines and marks in this ink.
+@budget(max_heap_allocs: 0)
+pub fn fill_of<Msg>(v: ui.View<Msg>, tone: Tone) -> ui.Color { ui.Color.from_rgb(shade_of(v, tone).fill, 1.0) }
+
+/// The colour of letters in this ink.
+@budget(max_heap_allocs: 0)
+pub fn text_of<Msg>(v: ui.View<Msg>, tone: Tone) -> ui.Color { ui.Color.from_rgb(shade_of(v, tone).text, 1.0) }
+
+/// The colour of letters and marks on top of an area in this ink.
+@budget(max_heap_allocs: 0)
+pub fn on_of<Msg>(v: ui.View<Msg>, tone: Tone) -> ui.Color { ui.Color.from_rgb(shade_of(v, tone).on, 1.0) }
+
+/// What lies over the window behind a dialog.
+@budget(max_heap_allocs: 0)
+fn scrim_of<Msg>(v: ui.View<Msg>) -> ui.Color {
+    if !has_theme(v) { return Tone.Ink.color().with_alpha(0.72) }
+    ui.Color.from_rgb(v.decl.styles[REST].radius.to_u32(), v.decl.styles[REST].shadow_alpha)
+}
+
+@budget(max_heap_allocs: 0)
+fn is_light<Msg>(v: ui.View<Msg>) -> bool { has_theme(v) && v.decl.styles[REST].squircle }
+
+/// Which of an ink's three colours something is drawn in.
+@derive(Copy, Eq)
+enum Pen { Fill(Tone), Text(Tone), On(Tone) }
+
+@budget(max_heap_allocs: 0)
+fn Pen.rgb<Msg>(p: Pen, v: ui.View<Msg>) -> u32 {
+    match p { .Fill(t) => shade_of(v, t).fill, .Text(t) => shade_of(v, t).text, .On(t) => shade_of(v, t).on }
+}
+
+/// As an enabled or disabled control draws it. A disabled control is 44% ink over the window's
+/// ground, mixed here so that overlapping shapes don't show through each other.
+@budget(max_heap_allocs: 0)
+fn Pen.shade<Msg>(p: Pen, v: ui.View<Msg>, off: bool) -> ui.Color { p.on_ground(v, if off { DISABLED } else { 1.0 }) }
+
+/// `amount` of the pen over the window's ground, blended in sRGB as a browser does.
+@budget(max_heap_allocs: 0)
+fn Pen.on_ground<Msg>(p: Pen, v: ui.View<Msg>, amount: f32) -> ui.Color {
+    let ink = p.rgb(v)
+    if amount >= 1.0 { return ui.Color.from_rgb(ink, 1.0) }
+    let ground = shade_of(v, .Ink).fill
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let a = ((ink >> shift) & 255).to_f32()
+        let b = ((ground >> shift) & 255).to_f32()
+        out |= std.f32.round(b + (a - b) * ui.clamp01(amount)).to_u32() << shift
+    }
+    ui.Color.from_rgb(out, 1.0)
+}

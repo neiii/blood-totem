@@ -156,7 +156,8 @@ pub fn dialog<Msg: std.Clone>(
     let at = v.scope_id().child(key)
     let wide = std.num.min<f32>(std.f32.floor(width), vw)
     let place = ui.Insets { left: std.f32.round((vw - wide) / 2.0), top: std.f32.round(vh * 0.13), right: 0.0, bottom: 0.0 }
-    let scrim = v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color().with_alpha(0.72)) })
+    let dim = scrim_of(v)
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(dim) })
     let whole = v.open_stack(key, ui.Box { w: .Fixed(vw), h: .Fixed(vh), style: scrim })
     if away is .Some(m) {
         v.key(.Escape, ui.Mods {}, m.clone())
@@ -189,13 +190,14 @@ pub fn dialog<Msg: std.Clone>(
 
 /// Ground and edge of a dialog or a menu. It keeps presses from reaching what is behind.
 priv fn window_frame<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some(Tone.Paper.color()), pad: ui.Insets.all(1.0) })
+    let (ground, edge) = (fill_of(v, .Ink), fill_of(v, .Edge))
+    v.style(ui.Style { overlay: true, bg: .Some(ground), border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(1.0) })
 }
 
 priv fn dialog_name<Msg>(mut v: ui.View<Msg>, name: str, w: f32) {
     surface(mut v, "name", w, 20.0) { mut v =>
-        px(mut v, 0.0, 0.0, w, 20.0, .Paper)
-        say(mut v, 10.0, 3.0, w - 20.0, name, .Ink)
+        px(mut v, 0.0, 0.0, w, 20.0, .Head)
+        say_in(mut v, 10.0, 3.0, w - 20.0, name, .On(.Head))
         speak(mut v, name)
     }
 }
@@ -274,8 +276,8 @@ pub fn entry<Msg>(mut v: ui.View<Msg>, key: str, name: str, width: f32, opts: En
         if opts.lamp.is_some() { if on { dab(mut v, 8.0, 5.0, BOX, BOX, .Green, off) } else { frame_in(mut v, 8.0, 5.0, BOX, BOX, .Muted, off) } }
         let room = std.num.max<f32>(width - x - 8.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), 0.0)
         let tone: Tone = if opts.danger { .Red } else { .Paper }
-        ink_in(mut v, x, 3.0, fit(name, (room / CELL).to_u64()), tone.shade(off), CELL)
-        ink_in(mut v, width - 8.0 - note_w, 3.0, fit(opts.note, (note_w / CELL).to_u64()), Tone.Muted.shade(off), CELL)
+        ink_in(mut v, x, 3.0, fit(name, (room / CELL).to_u64()), .Text(tone), off, CELL)
+        ink_in(mut v, width - 8.0 - note_w, 3.0, fit(opts.note, (note_w / CELL).to_u64()), .Text(.Muted), off, CELL)
         if off { silent(mut v, name, opts.note, if on { ui.SELECTED } else { 0 }) }
     }
     if !off { v.decorative() }
@@ -322,7 +324,7 @@ pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, text: str) {
     v.stack(key, ui.Box { w: .Hug, h: .Hug, style, pad }) { mut v =>
         surface(mut v, "paper", w, 17.0) { mut v =>
             px(mut v, 0.0, 0.0, w, 17.0, .Paper)
-            say(mut v, 6.0, 2.0, width_of(text), text, .Ink)
+            say_in(mut v, 6.0, 2.0, width_of(text), text, .On(.Paper))
         }
     }
     v.decorative()

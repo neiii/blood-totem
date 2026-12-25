@@ -129,11 +129,11 @@ pub fn tiles<Msg>(
             let k: u64 = 0
             for s in now.strips {
                 let y = s.y - now.top
-                if s.head { if at == .Some(s.first) { px(mut v, 0.0, y, 2.0, GROUP, .Blue) }; continue }
+                if s.head { if at == .Some(s.first) { key_line(mut v, 0.0, y, GROUP) }; continue }
                 for i in s.first..s.end {
                     let x = MARGIN + (i - s.first).to_f32() * shape.step
                     if shown[k].ticked || rows.lights(i) { corner_box(mut v, x + 6.0, y + GUTTER + 6.0, shown[k].ticked) }
-                    if at == .Some(i) { outline(mut v, x, y + GUTTER, tw, th, .Blue) }
+                    if at == .Some(i) { key_frame(mut v, x, y + GUTTER, tw, th) }
                     k += 1
                 }
             }
@@ -177,7 +177,9 @@ priv fn tile_under(s: Strip, shape: Layout, pic: ui.Size, x: f32, y: f32) -> Opt
 
 /// The box in a tile's corner, on a ground of its own so it shows on any picture.
 priv fn corner_box<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, on: bool) {
-    px(mut v, x, y, TICK, TICK, if on { .Paper } else { .Ink })
+    // A light set ticks in a dark colour, which would be lost on a dark picture.
+    if on && is_light(v) { px(mut v, x - 1.0, y - 1.0, TICK + 2.0, TICK + 2.0, .Ink) }
+    px(mut v, x, y, TICK, TICK, if on { .Main } else { .Ink })
     if !on { outline(mut v, x, y, TICK, TICK, .Muted) }
 }
 
@@ -186,7 +188,7 @@ priv fn tile_art<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, pic: ui.Size, t: Tile
     let (w, h) = (pic.w + 2.0, pic.h + CAPTION + 1.0)
     px(mut v, x, y, w, h, if t.ticked { .Lift } else { .Panel })
     if t.picture.is_none() { px(mut v, x + 1.0, y + 1.0, pic.w, pic.h, .Lift) }
-    let border = if t.open || t.ticked || over { Tone.Paper.color() } else if t.lamp == .Some(true) { Tone.Green.on_ground(0.5) } else { Tone.Line.color() }
+    let border = if t.open || t.ticked || over { fill_of(v, .Paper) } else if t.lamp == .Some(true) { Pen.Fill(.Green).on_ground(v, 0.5) } else { fill_of(v, .Line) }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: border })
 
     let off = t.lamp == .Some(false)

@@ -33,7 +33,7 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, name: str, text: str, treatment:
     let vw = width_of(text) + 4.0
     let w = std.num.max<f32>(144.0, width_in(name, SNUG) + vw)
     surface(mut v, key, w, 15.0) { mut v =>
-        ink_in(mut v, 0.0, 1.0, name, Tone.Muted.color(), SNUG)
+        ink_in(mut v, 0.0, 1.0, name, .Text(.Muted), false, SNUG)
         value_at(mut v, w - vw, 1.0, text, treatment, false)
         speak(mut v, "$name $text")
     }
@@ -70,7 +70,10 @@ pub enum Accent { Neutral, Signal, Secondary }
 pub struct Callout { pub third: str = "", pub accent: Accent = .Neutral }
 
 /// Text in the original's 0.875-point tracking.
-priv fn tight<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) { ink_in(mut v, x, y, text, tone.color(), TIGHT) }
+priv fn tight<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, tone: Tone) { ink_in(mut v, x, y, text, .Text(tone), false, TIGHT) }
+
+/// `tight` on top of an area in `ground`.
+priv fn tight_on<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, ground: Tone) { ink_in(mut v, x, y, text, .On(ground), false, TIGHT) }
 
 @budget(max_heap_allocs: 0)
 priv fn tight_width(text: str) -> f32 { width_in(text, TIGHT) }
@@ -110,7 +113,7 @@ pub fn data_tag<Msg>(mut v: ui.View<Msg>, key: str, title: str, opts: DataTag) {
         match opts.state {
             .Selected => {
                 px(mut v, left, 0.0, tw, LINE, .Paper)
-                tight(mut v, left + 2.0, 0.0, title, .Ink)
+                tight_on(mut v, left + 2.0, 0.0, title, .Paper)
             }
             .Idle => tag_outline(mut v, left, tw, th, title, .Muted, .Paper)
             .Pinned => tag_outline(mut v, left, tw, th, title, .Pink, .Pink)
@@ -143,7 +146,7 @@ pub fn frequency_tag<Msg>(mut v: ui.View<Msg>, key: str, frequency: str, opts: F
         match opts.state {
             .Selected => {
                 px(mut v, 16.0, 0.0, w, h, .Paper)
-                tight(mut v, 18.0, 0.0, frequency, .Ink)
+                tight_on(mut v, 18.0, 0.0, frequency, .Paper)
             }
             .Idle => tag_outline(mut v, 16.0, w, h, frequency, .Muted, .Paper)
             .Live => tag_outline(mut v, 16.0, w, h, frequency, .Green, .Green)
@@ -167,7 +170,7 @@ pub fn wheel_slot<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: WheelSlot
         } else {
             px(mut v, 0.0, 0.0, w, 15.0, .Paper)
         }
-        tight(mut v, 2.0 + rim, rim, name, if opts.idle { .Paper } else { .Ink })
+        ink_in(mut v, 2.0 + rim, rim, name, if opts.idle { .Text(.Paper) } else { .On(.Paper) }, false, TIGHT)
         if opts.pinned { px(mut v, text_w + 4.0 + rim, rim, 5.0, 5.0, .Pink) }
         if opts.notched { px(mut v, w + 2.0, 0.0, 2.0, 2.0, .Ink) }
         speak(mut v, if opts.pinned { "$name, pinned" } else { name.clone() })
@@ -195,7 +198,7 @@ pub fn header<Msg>(mut v: ui.View<Msg>, key: str, title: str, opts: Header) {
             tight(mut v, 2.0, 5.0, title, .Paper)
         } else {
             px(mut v, 0.0, 4.0, tw, 14.0, .Paper)
-            tight(mut v, 2.0, 4.0, title, .Ink)
+            tight_on(mut v, 2.0, 4.0, title, .Paper)
         }
         let x = tw
         for k in opts.keys { x += keycap(mut v, x, 0.0, k.key, k.face.tone(), 6.0, false) }
@@ -209,15 +212,16 @@ pub fn header<Msg>(mut v: ui.View<Msg>, key: str, title: str, opts: Header) {
 /// A titled frame around `body`. `caption` sets the title as quiet text instead of a tab.
 @inline
 pub fn panel<Msg>(mut v: ui.View<Msg>, key: str, title: str, caption: bool, body: |mut ui.View<Msg>| -> ()) {
+    let (ground, edge) = (fill_of(v, .Ink), fill_of(v, .Line))
     let frame = v.style(ui.Style {
-        bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some(Tone.Line.color()), pad: ui.Insets.all(2.0)
+        bg: .Some(ground), border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(2.0)
     })
     v.col(key, ui.Box { w: .Hug, min_w: 128.0, min_h: 56.0, gap: 4.0, style: frame }) { mut v =>
         let tw = tight_width(title) + (if caption { 0.0 } else { 4.0 })
         surface(mut v, "title", tw, LINE) { mut v =>
             if caption { tight(mut v, 0.0, 0.0, title, .Muted) } else {
                 px(mut v, 0.0, 0.0, tw, LINE, .Paper)
-                tight(mut v, 2.0, 0.0, title, .Ink)
+                tight_on(mut v, 2.0, 0.0, title, .Paper)
             }
             speak(mut v, title)
         }
@@ -246,7 +250,7 @@ pub fn controls<Msg>(mut v: ui.View<Msg>, key: str, palette: str, motion: str, v
         px(mut v, 0.0, 0.0, w, 145.0, .Ink)
         outline(mut v, 0.0, 0.0, w, 145.0, .Line)
         px(mut v, 5.0, 5.0, w - 10.0, LINE, .Paper)
-        tight(mut v, 7.0, 5.0, "CTRL", .Ink)
+        tight_on(mut v, 7.0, 5.0, "CTRL", .Paper)
         field_box(mut v, 29.0, w, 0.0, "Palette", palette)
         field_box(mut v, 70.0, w, 0.0, "Motion", motion)
         field_box(mut v, 110.0, w, 1.0, "Variants", variants)
