@@ -31,7 +31,7 @@ pub enum Cell {
 @derive(Eq, Show)
 pub struct Row {
     pub cells: Vec<Cell>
-    /// The row whose details are open. Drawn on paper.
+    /// The row whose details are open. Drawn on `Chosen`, with every letter in what stands out there.
     pub open: bool = false
     pub ticked: bool = false
     /// Quieter, for something that is switched off.
@@ -87,7 +87,7 @@ pub fn table<Msg>(
                     }
                     _ => { head_art(mut v, y, w, lines[s.first], over); head_words(lines[s.first]) }
                 }
-                if at == .Some(s.first) { px(mut v, 0.0, y, 2.0, s.h, .Blue); spoken = words.0.clone() }
+                if at == .Some(s.first) { key_line(mut v, 0.0, y, s.h); spoken = words.0.clone() }
                 said.push(move words)
             }
             if rows.landing(now, shape) is .Some(place) { landing_bar(mut v, now, place, w) }
@@ -152,7 +152,7 @@ priv fn table_head<Msg>(mut v: ui.View<Msg>, columns: [Column], xs: Vec<(f32, f3
         for i in 0..columns.len() {
             let c = columns[i].clone()
             let (x, w) = xs[i]
-            if c.name == TICKS { cube(mut v, x, 6.0, opts.all, .Paper, .Muted); continue }
+            if c.name == TICKS { cube(mut v, x, 6.0, opts.all, .Main, .Muted); continue }
             let mark: str = if opts.sorted is .Some(s) && s.0 == i { if s.1 { "^" } else { "v" } } else { "" }
             let name: str = if c.name == LAMPS { mark.clone() } else if mark.len() > 0 { "${c.name} $mark" } else { c.name.clone() }
             say(mut v, x, 5.0, w, name, if mark.len() > 0 { .Paper } else { .Muted }, c.right)
@@ -177,14 +177,14 @@ priv fn table_head<Msg>(mut v: ui.View<Msg>, columns: [Column], xs: Vec<(f32, f3
 }
 
 priv fn row_art<Msg>(mut v: ui.View<Msg>, y: f32, w: f32, r: Row, columns: [Column], xs: Vec<(f32, f32)>, over: bool) {
-    if r.open { px(mut v, 0.0, y, w, ROW, .Paper) } else if r.ticked { px(mut v, 0.0, y, w, ROW, .Lift) } else if over { px(mut v, 0.0, y, w, ROW, .Panel) }
+    if r.open { px(mut v, 0.0, y, w, ROW, .Chosen) } else if r.ticked { px(mut v, 0.0, y, w, ROW, .Lift) } else if over { px(mut v, 0.0, y, w, ROW, .Panel) }
     for i in 0..std.num.min<u64>(r.cells.len(), columns.len()) {
         let (x, cw) = xs[i]
         match r.cells[i] {
             .Blank => {}
-            .Tick => cube(mut v, x, y + 5.0, r.ticked, if r.open { .Ink } else { .Paper }, if r.open { .Ink } else if over { .Muted } else { .Line })
-            .Lamp(on) => cube(mut v, x, y + 5.0, on, .Green, if r.open { .Ink } else { .Muted })
-            .Text { text, tone } => say(mut v, x, y + 3.0, cw, text, if r.open { .Ink } else if r.dimmed { .Muted } else { tone }, columns[i].right)
+            .Tick => if r.open { cube_on(mut v, x, y + 5.0, r.ticked, .Chosen) } else { cube(mut v, x, y + 5.0, r.ticked, .Main, if over { .Muted } else { .Line }) }
+            .Lamp(on) => if r.open && !on { cube_on(mut v, x, y + 5.0, false, .Chosen) } else { cube(mut v, x, y + 5.0, on, .Green, .Muted) }
+            .Text { text, tone } => say_in(mut v, x, y + 3.0, cw, text, if r.open { .On(.Chosen) } else if r.dimmed { .Text(.Muted) } else { .Text(tone) }, columns[i].right)
         }
     }
 }

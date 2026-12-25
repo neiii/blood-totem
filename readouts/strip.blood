@@ -38,7 +38,7 @@ fn Bit.paint<Msg>(b: Bit, mut v: ui.View<Msg>, x: f32, tall: bool) {
     let y: f32 = if tall { 1.0 } else { 0.0 }
     match b {
         .Gap(_) | .Tall => {}
-        .Text { text, tone, cell, drop } => ink_in(mut v, x, 1.0 + drop, text, tone.color(), cell)
+        .Text { text, tone, cell, drop } => ink_in(mut v, x, 1.0 + drop, text, .Text(tone), false, cell)
         .Value { text, treatment } => value_at(mut v, x, y, text, treatment, false)
         .Rule(tone) => px(mut v, x, 0.0, 2.0, LINE, tone)
         .Advance => sprite(mut v, std.f32.floor(x * 2.0) / 2.0, y, totem.art.ADVANCE, .Green)
@@ -50,9 +50,9 @@ fn Bit.paint<Msg>(b: Bit, mut v: ui.View<Msg>, x: f32, tall: bool) {
 
 /// A value's 13-point cell with its top left corner at `x`, `y`.
 priv fn value_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, text: str, treatment: Treatment, off: bool) {
-    let tone: Tone = match treatment { .Inverse => .Ink, .Plain => .Paper, .Accent => .Blue }
+    let pen: Pen = match treatment { .Inverse => .On(.Paper), .Plain => .Text(.Paper), .Accent => .Text(.Blue) }
     if treatment == .Inverse { dab(mut v, x, y, width_of(text) + 4.0, LINE, .Paper, off) }
-    ink_in(mut v, x + 2.0, y, text, tone.shade(off), CELL)
+    ink_in(mut v, x + 2.0, y, text, pen, off, CELL)
 }
 
 @budget(max_heap_allocs: 0)

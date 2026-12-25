@@ -22,6 +22,7 @@ pub enum Msg {
     Group
     Tick
     Desk(Do)
+    Reel(Turn)
 }
 
 pub struct State {
@@ -46,6 +47,7 @@ pub struct State {
     pub samples: Vec<f64> = []
     pub library: Library = Library.of(1_000)
     pub desk: Desk = Desk {}
+    pub reels: Reels = Reels {}
 }
 
 pub fn State.demo() -> State {
@@ -55,6 +57,8 @@ pub fn State.demo() -> State {
         totem.Point { x: -44.0, y: -30.0 }, totem.Point { x: -30.0, y: 8.0 }, totem.Point { x: -12.0, y: -10.0 }
         totem.Point { x: 4.0, y: 22.0 }, totem.Point { x: 20.0, y: 12.0 }
     ]
+    for i in 0..6u64 { s.open_tape(i) }
+    s.reels.open = .Some(0)
     s
 }
 
@@ -63,22 +67,28 @@ fn key(name: str, face: totem.Face) -> Option<totem.Binding> {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let ground = v.style(totem.backdrop(0.0))
+    let theme = s.reels.colours()
+    // Before anything else, so that all of it has the theme's colours.
+    totem.use_theme(mut v, theme)
+    let ground = v.style(theme.backdrop(0.0))
     // Dialogs and menus cover the window, so they come last in a group that fills it.
     v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             bar(s, mut v)
+            if s.reels.stuck { stuck_slab(v.width(), mut v) }
             contents(s, mut v)
         }
+        reels_over(s, mut v)
         over(s, mut v)
     }
 }
 
 fn contents(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(totem.backdrop(24.0))
+    let root = v.style(s.reels.colours().backdrop(24.0))
     v.scroll("root", ui.Box { h: .Fill, gap: 28.0, style: root }) { mut v =>
         lists(s, mut v)
         desk(s.desk, mut v)
+        reels(s, mut v)
         signals(s, mut v)
         readouts(s, mut v)
     }
@@ -87,7 +97,7 @@ fn contents(s: State, mut v: ui.View<Msg>) {
 /// A captioned cell. The gallery is rows of these.
 fn cell(mut v: ui.View<Msg>, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
     v.col(name, ui.Box { w: .Fixed(w), gap: 10.0 }) { mut v =>
-        totem.label(mut v, "caption", name, totem.Label { tone: .Line })
+        totem.label(mut v, "caption", name, totem.Label { tone: .Muted, even: true })
         body(mut v)
     }
 }
@@ -317,7 +327,7 @@ fn readouts(s: State, mut v: ui.View<Msg>) {
             let keys: Vec<totem.FaceKey> = [
                 totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
             ]
-            totem.header(mut v, "title", "TOTEM", totem.Header { keys: move keys, status: "61 PARTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}" })
+            totem.header(mut v, "title", "TOTEM", totem.Header { keys: move keys, status: "68 PARTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}" })
         }
         cell(mut v, "BINDING / FACE KEYS", 290.0) { mut v =>
             let pad: Vec<totem.FaceKey> = [
@@ -372,12 +382,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if d.submitted { s.sent = std.mem.take(mut s.message) } else { s.message = d.text.clone() }
         }
         .Shelf(e) => {
-            s.library.change(s.library.rows.apply(e))
+            let c = s.library.rows.apply(e)
+            let was = s.library.open
+            s.library.change(c)
+            if c is .Open(_) && s.library.open != was && s.library.open is .Some(i) { s.open_tape(i) }
             s.library.rows.follow(mut cmds) { e => .Shelf(e) }
         }
         .Look(i) => s.library.grid = i == 1
         .Group => { s.library.grouped = !s.library.grouped; s.library.sort() }
         .Desk(d) => s.answer(move d, mut cmds)
+        .Reel(t) => s.turn(t, mut cmds)
         .Tick => {
             if s.playback == .Playing {
                 s.angle = totem.sweep(s.angle, totem.FPS)
@@ -402,10 +416,16 @@ pub fn main() -> u8 {
         // Pixels to a point on the display the window opened on.
         let scale: f32 = if sh.window_display() is .Some(d) { d.scale } else { 2.0 }
         let s = State.demo()
+        s.reels.fetch(window, scale)
         let scene = ui.Scene.new<Msg>(1120.0, 900.0)
         sh.run_with(mut scene, mut s, 16, draw) { mut s, move msg, move cmds =>
+            let day = s.reels.day
             let next = on(mut s, move msg, move cmds)
             s.library.fetch(window, SHELF_W, SHELF_H, scale)
+            s.reels.fetch(window, scale)
+            // The title bar follows the look, and new toasts are read out.
+            if s.reels.day != day { let _ = ui.WindowHost.set_theme(window, ui.engine.shell_flag(s.reels.day)) }
+            for (words, polite) in s.reels.toasts.news() { let _ = ui.WindowHost.a11y_announce(window, std.bytes.of_str(words), ui.engine.shell_flag(polite)) }
             move next
         }
         0

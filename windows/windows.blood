@@ -156,7 +156,8 @@ pub fn dialog<Msg: std.Clone>(
     let at = v.scope_id().child(key)
     let wide = std.num.min<f32>(std.f32.floor(width), vw)
     let place = ui.Insets { left: std.f32.round((vw - wide) / 2.0), top: std.f32.round(vh * 0.13), right: 0.0, bottom: 0.0 }
-    let scrim = v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color().with_alpha(0.72)) })
+    let dim = scrim_of(v)
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(dim) })
     let whole = v.open_stack(key, ui.Box { w: .Fixed(vw), h: .Fixed(vh), style: scrim })
     if away is .Some(m) {
         v.key(.Escape, ui.Mods {}, m.clone())
@@ -189,13 +190,14 @@ pub fn dialog<Msg: std.Clone>(
 
 /// Ground and edge of a dialog or a menu. It keeps presses from reaching what is behind.
 priv fn window_frame<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some(Tone.Paper.color()), pad: ui.Insets.all(1.0) })
+    let (ground, edge) = (fill_of(v, .Ink), fill_of(v, .Edge))
+    v.style(ui.Style { overlay: true, bg: .Some(ground), border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(1.0) })
 }
 
 priv fn dialog_name<Msg>(mut v: ui.View<Msg>, name: str, w: f32) {
     surface(mut v, "name", w, 20.0) { mut v =>
-        px(mut v, 0.0, 0.0, w, 20.0, .Paper)
-        say(mut v, 10.0, 3.0, w - 20.0, name, .Ink)
+        px(mut v, 0.0, 0.0, w, 20.0, .Head)
+        say_in(mut v, 10.0, 3.0, w - 20.0, name, .On(.Head))
         speak(mut v, name)
     }
 }
@@ -274,8 +276,8 @@ pub fn entry<Msg>(mut v: ui.View<Msg>, key: str, name: str, width: f32, opts: En
         if opts.lamp.is_some() { if on { dab(mut v, 8.0, 5.0, BOX, BOX, .Green, off) } else { frame_in(mut v, 8.0, 5.0, BOX, BOX, .Muted, off) } }
         let room = std.num.max<f32>(width - x - 8.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), 0.0)
         let tone: Tone = if opts.danger { .Red } else { .Paper }
-        ink_in(mut v, x, 3.0, fit(name, (room / CELL).to_u64()), tone.shade(off), CELL)
-        ink_in(mut v, width - 8.0 - note_w, 3.0, fit(opts.note, (note_w / CELL).to_u64()), Tone.Muted.shade(off), CELL)
+        ink_in(mut v, x, 3.0, fit(name, (room / CELL).to_u64()), .Text(tone), off, CELL)
+        ink_in(mut v, width - 8.0 - note_w, 3.0, fit(opts.note, (note_w / CELL).to_u64()), .Text(.Muted), off, CELL)
         if off { silent(mut v, name, opts.note, if on { ui.SELECTED } else { 0 }) }
     }
     if !off { v.decorative() }
@@ -283,23 +285,34 @@ pub fn entry<Msg>(mut v: ui.View<Msg>, key: str, name: str, width: f32, opts: En
 }
 
 /// One line across the window that says what happened. `body` puts what can be done about it at the
-/// right end. A text that is too long is cut off, but read out in full.
+/// right end. A text that is too long is cut off, but read out in full. Its `kind` says how loud it is, from a
+/// quiet line to solid red. Buttons on it need to know: `Action { over: .Amber }` on a `.Warn`, or
+/// `over: kind.tone()`.
 @inline
-pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, body: |mut ui.View<Msg>| -> ()) {
-    let ground = v.style(ui.Style { bg: .Some(Tone.Panel.color()) })
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, kind: Alert = .Plain, body: |mut ui.View<Msg>| -> ()) {
+    let color = fill_of(v, kind.tone())
+    let ground = v.style(ui.Style { bg: .Some(color) })
     let group = v.open_col(key, ui.Box { w: .Fixed(width), style: ground })
-    let line = v.open_row("line", ui.Box { h: .Fixed(29.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) })
-    notice_text(mut v, text)
+    let left: f32 = if kind == .Note { 12.0 + NOTE } else { 12.0 }
+    let line = v.open_row("line", ui.Box { h: .Fixed(29.0), align: .Center, gap: 10.0, pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 } })
+    notice_text(mut v, text, kind)
     body(mut v)
     v.end(move line)
-    surface(mut v, "rule", width, 1.0) { mut v => px(mut v, 0.0, 0.0, width, 1.0, .Line) }
+    surface(mut v, "rule", width, 1.0) { mut v =>
+        if kind == .Plain { px(mut v, 0.0, 0.0, width, 1.0, .Line) }
+        // Up from the foot, because `ui` lets a group paint only before its children.
+        if kind == .Note { px(mut v, 0.0, -29.0, NOTE, 30.0, .Paper) }
+    }
     v.end(move group)
 }
 
-priv fn notice_text<Msg>(mut v: ui.View<Msg>, text: str) {
+/// Width of the light edge of a `.Note`.
+const NOTE: f32 = 10.0
+
+priv fn notice_text<Msg>(mut v: ui.View<Msg>, text: str, kind: Alert) {
     let cut = v.style(ui.Style { clip_children: true })
     v.stack("text", ui.Box { w: .Fill, h: .Fixed(LINE), style: cut }) { mut v =>
-        say(mut v, 0.0, 0.0, width_of(text), text, .Paper)
+        say_in(mut v, 0.0, 0.0, width_of(text), text, if kind == .Plain { .Text(.Paper) } else { .On(kind.tone()) })
         speak(mut v, text)
     }
 }
@@ -322,7 +335,7 @@ pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, text: str) {
     v.stack(key, ui.Box { w: .Hug, h: .Hug, style, pad }) { mut v =>
         surface(mut v, "paper", w, 17.0) { mut v =>
             px(mut v, 0.0, 0.0, w, 17.0, .Paper)
-            say(mut v, 6.0, 2.0, width_of(text), text, .Ink)
+            say_in(mut v, 6.0, 2.0, width_of(text), text, .On(.Paper))
         }
     }
     v.decorative()
@@ -340,11 +353,13 @@ priv const LEADING: f32 = 16.0
 
 /// Words that break over several lines, `width` points wide. A word longer than a line is cut where it
 /// has to be. An empty text draws nothing.
-pub fn paragraph<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, tone: Tone) {
+pub fn paragraph<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, tone: Tone) { paragraph_in(mut v, key, text, width, .Text(tone)) }
+
+fn paragraph_in<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, pen: Pen) {
     let lines = break_lines(text, std.num.max<u64>((std.num.max<f32>(width, 0.0) / CELL).to_u64(), 1))
     if lines.len() == 0 { return }
     surface(mut v, key, width, lines.len().to_f32() * LEADING) { mut v =>
-        for i in 0..lines.len() { say(mut v, 0.0, i.to_f32() * LEADING + 1.0, width_of(lines[i]), lines[i], tone) }
+        for i in 0..lines.len() { say_in(mut v, 0.0, i.to_f32() * LEADING + 1.0, width_of(lines[i]), lines[i], pen) }
         speak(mut v, text)
     }
 }

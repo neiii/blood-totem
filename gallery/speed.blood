@@ -15,11 +15,14 @@ const FRAMES: u64 = 500
 /// The most a frame may take at the median.
 const LIMIT_NS: u64 = 1_000_000
 
-struct Look { name: str, grouped: bool = false, grid: bool = false }
+struct Look { name: str, grouped: bool = false, grid: bool = false, day: bool = false }
 
-fn draw(l: totem.gallery.Library, mut v: ui.View<Msg>) {
+struct Page { l: totem.gallery.Library, day: bool }
+
+fn draw(p: Page, mut v: ui.View<Msg>) {
+    if p.day { totem.use_theme(mut v, totem.Theme.day()) }
     let root = v.style(totem.backdrop(0.0))
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v => totem.gallery.shelf(mut v, "shelf", l, W, H) { e => .List(e) } }
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v => totem.gallery.shelf(mut v, "shelf", p.l, W, H) { e => .List(e) } }
 }
 
 fn ms(ns: u64) -> str { totem.Format.Fixed(2).text(ns.to_f64() / 1_000_000.0) }
@@ -30,16 +33,17 @@ fn measure(mut sh: ui.Window, look: Look) -> bool needs { ui.WindowHost, std.sys
     l.grouped = look.grouped
     l.grid = look.grid
     l.sort()
+    let p = Page { l: move l, day: look.day }
     let w = ui.Scene.open<Msg>(8192, W, H)
     w.prefer(.Instant)
     let took: Vec<u64> = []
     // The first frames find fonts and grow buffers.
     for i in 0..FRAMES + 20 {
-        l.rows.top += 57.0
-        l.fetch(sh.host_handle(), W, H, 2.0)
+        p.l.rows.top += 57.0
+        p.l.fetch(sh.host_handle(), W, H, 2.0)
         let start = std.perf.now_ns()
         w.invalidate()
-        let kind = w.step_host_with(l, mut sh, draw)
+        let kind = w.step_host_with(p, mut sh, draw)
         let end = std.perf.now_ns()
         let _ = sh.present_offscreen(mut w, kind, false)
         if i >= 20 { took.push(end - start) }
@@ -48,7 +52,7 @@ fn measure(mut sh: ui.Window, look: Look) -> bool needs { ui.WindowHost, std.sys
     let median = took[FRAMES / 2]
     // The marks show that these were whole frames.
     let marks = sh.core.fb.quads.len() + sh.core.fb.images.len() + w.slab.v.decl.paint_texts.len()
-    std.sys.Stdio.eprintln("| ${look.name} | ${l.lines.len()} | $marks | ${ms(median)} ms | ${ms(took[FRAMES * 99 / 100])} ms |")
+    std.sys.Stdio.eprintln("| ${look.name} | ${p.l.lines.len()} | $marks | ${ms(median)} ms | ${ms(took[FRAMES * 99 / 100])} ms |")
     median < LIMIT_NS
 }
 
@@ -61,7 +65,8 @@ pub fn main() -> u8 {
         let _ = totem.install_font(mut sh, "assets/fonts/DepartureMono-Regular.otf")
         std.sys.Stdio.eprintln("| | Lines | Marks in the last frame | Median | 99th of 100 |\n| --- | --- | --- | --- | --- |")
         let ok = true
-        let looks: Vec<Look> = [Look { name: "Table" }, Look { name: "Grouped table", grouped: true }, Look { name: "Tiles", grid: true }]
+        let looks: Vec<Look> = [Look { name: "Table" }, Look { name: "Grouped table", grouped: true }, Look { name: "Tiles", grid: true }
+            Look { name: "Table, Day", day: true }, Look { name: "Grouped table, Day", grouped: true, day: true }, Look { name: "Tiles, Day", grid: true, day: true }]
         for look in looks { if !measure(mut sh, look) { ok = false } }
         if ok { 0 } else { 1 }
     }

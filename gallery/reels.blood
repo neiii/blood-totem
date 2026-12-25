@@ -1,0 +1,202 @@
+/// The tapes that are open as tabs, the news about them, and the two looks. What an app does to answer
+/// `tab_bar`, `toasts` and `radio_cards` is all here.
+namespace totem.gallery
+
+pub struct Reels {
+    pub bar: totem.TabBar = totem.TabBar {}
+    pub tabs: Vec<totem.Tab> = []
+    pub open: Option<u64> = .None
+    pub toasts: totem.Toasts = totem.Toasts {}
+    /// The tape is stuck, which stops everything.
+    pub stuck: bool = false
+    /// The light look.
+    pub day: bool = false
+    /// Another set instead, for trying one out.
+    pub theme: Option<totem.Theme> = .None
+    pub playing: bool = false
+    pub played: f64 = 0.0
+    /// Pictures of the tabs, by tape, and of the toasts, by tape and `ART`.
+    pub covers: totem.Pictures = totem.Pictures {}
+}
+
+@derive(Copy, Eq)
+pub enum Turn {
+    Tabs(totem.TabEdit)
+    Toasts(totem.ToastsEdit)
+    /// Shows a toast of this kind.
+    Tell(totem.Alert)
+    Stuck(bool)
+    Look(u64)
+    Play
+    Wind
+}
+
+/// Added to a tape's number for the picture in a toast.
+const ART: u64 = 100_000
+const TABS_H: f32 = 31.0
+
+fn tabs_at() -> ui.Id { ui.key("window").child("page").child("bar").child("tabs").child("open") }
+fn all_at() -> ui.Id { ui.key("window").child("all") }
+fn news_at() -> ui.Id { ui.key("window").child("news") }
+
+pub fn Reels.colours(r: Reels) -> totem.Theme { r.theme ?? if r.day { totem.Theme.day() } else { totem.Theme {} } }
+
+fn tab_of_tape(l: Library, i: u64) -> totem.Tab {
+    let going: [totem.Going; 6] = [.Part(0.4), .Idle, .Waiting, .Idle, .Asks, .Failed]
+    totem.Tab { id: i, title: l.tapes[i].name.clone(), note: length(l.tapes[i]), going: going[i % 6] }
+}
+
+/// Opens a tape in a tab of its own, or goes to the one it has.
+fn State.open_tape(mut s: State, i: u64) {
+    let there = false
+    for t in s.reels.tabs { if t.id == i { there = true } }
+    if !there { s.reels.tabs.push(tab_of_tape(s.library, i)) }
+    s.reels.open = .Some(i)
+}
+
+/// The third row of the bar. It keeps its height while nothing is open, so that the page never jumps.
+fn tab_row(s: State, wide: f32, mut v: ui.View<Msg>) {
+    v.col("tabs", ui.Box { h: .Fixed(TABS_H), pad: ui.Insets.xy(24.0, 4.0) }) { mut v =>
+        if s.reels.tabs.len() == 0 { quiet(mut v, "none", "OPEN A TAPE FROM THE SHELF") } else {
+            let shown: Vec<totem.Tab> = [totem.Tab { id: t.id, title: t.title.clone(), note: t.note.clone(), going: t.going, picture: s.reels.covers.find(t.id) } for t in s.reels.tabs]
+            totem.tab_bar(mut v, "open", "Open tapes", s.reels.bar, shown, s.reels.open, wide - 48.0) { e => .Reel(.Tabs(e)) }
+        }
+    }
+}
+
+/// The list of tabs and the toasts lie over the window, so they come last.
+fn reels_over(s: State, mut v: ui.View<Msg>) {
+    let wide = v.width()
+    totem.tab_list(mut v, "all", s.reels.bar, s.reels.tabs, s.reels.open, wide - 24.0 - 320.0, 2.0 * ROW + TABS_H, 320.0) { e => .Reel(.Tabs(e)) }
+    totem.toasts(mut v, "news", s.reels.toasts, 14.0, 14.0) { e => .Reel(.Toasts(e)) }
+}
+
+fn stuck_slab(wide: f32, mut v: ui.View<Msg>) {
+    totem.slab(mut v, "stuck", "THE TAPE IS STUCK", "Stop the machine before it pulls the tape out of its reel. Nothing else works until then.", wide) { mut v =>
+        totem.action(mut v, "stop", "STOP", totem.Action { weight: .Default, over: .Red }, .Reel(.Stuck(false)))
+        totem.action(mut v, "wait", "WAIT", totem.Action { over: .Red }, .Reel(.Stuck(false)))
+    }
+}
+
+fn reels(s: State, mut v: ui.View<Msg>) {
+    v.col("reels", ui.Box { w: .Hug, gap: 28.0 }) { mut v =>
+        row(mut v, "reels-1") { mut v =>
+            cell(mut v, "RADIO CARDS", 330.0) { mut v => looks(mut v, "look", s.reels.day, 330.0) { i => .Reel(.Look(i)) } }
+            cell(mut v, "TOASTS / SLAB", 200.0) { mut v =>
+                totem.action(mut v, "done", "SAVE", totem.Action {}, .Reel(.Tell(.Done)))
+                totem.action(mut v, "ask", "ASK", totem.Action {}, .Reel(.Tell(.Ask)))
+                totem.action(mut v, "warn", "WARN", totem.Action {}, .Reel(.Tell(.Warn)))
+                totem.action(mut v, "bad", "FAIL", totem.Action { weight: .Danger }, .Reel(.Tell(.Bad)))
+                totem.action(mut v, "stuck", "JAM THE TAPE", totem.Action { weight: .Danger, disabled: s.reels.stuck }, .Reel(.Stuck(true)))
+            }
+            cell(mut v, "NOTICES", 260.0) { mut v => notices(mut v, "kinds", 260.0, .Desk(.Nothing)) }
+            cell(mut v, "PLAY BUTTON / WAVEFORM", 180.0) { mut v =>
+                totem.play_button(mut v, "play", "Slow Tide", s.reels.playing, .Reel(.Play))
+                totem.waveform(mut v, "wave", "Slow Tide", loudness(), totem.Wave { played: s.reels.played })
+            }
+        }
+    }
+}
+
+/// The two looks as cards, each with a small drawing in its own colours.
+pub fn looks<Msg>(mut v: ui.View<Msg>, key: str, day: bool, width: f32, on: |u64| -> Msg) {
+    let all: Vec<totem.Choice> = [totem.Choice { name: "Black", description: "As the kit has always been" }, totem.Choice { name: "Day", description: "Dark letters on a light ground" }]
+    totem.radio_cards(mut v, key, "Look", all, .Some(if day { 1 } else { 0 }), totem.RadioCards { width, card: 160.0, art: 70.0 }, { mut v, i => sample(mut v, if i == 1 { totem.Theme.day() } else { totem.Theme {} }) }, on)
+}
+
+fn sample<Msg>(mut v: ui.View<Msg>, t: totem.Theme) {
+    let blocks: [(f32, f32, f32, f32, totem.Tone); 10] = [
+        (0.0, 0.0, 156.0, 70.0, .Ink), (0.0, 0.0, 36.0, 70.0, .Side), (36.0, 0.0, 1.0, 70.0, .Line), (46.0, 8.0, 60.0, 6.0, .Paper), (46.0, 20.0, 98.0, 9.0, .Chosen)
+        (46.0, 33.0, 70.0, 4.0, .Muted), (46.0, 42.0, 80.0, 4.0, .Muted), (46.0, 54.0, 30.0, 8.0, .Main), (8.0, 10.0, 20.0, 4.0, .Blue), (8.0, 20.0, 14.0, 4.0, .Muted)
+    ]
+    for (x, y, w, h, tone) in blocks { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.from_rgb(t.of(tone).fill, 1.0) }) }
+}
+
+/// A notice of every kind, one under the other.
+pub fn notices<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, width: f32, move msg: Msg) {
+    let kinds: [(totem.Alert, str); 5] = [(.Note, "A new reel is here."), (.Ask, "Which side first?"), (.Done, "The tape is saved."), (.Warn, "It runs too fast."), (.Bad, "The tape tore.")]
+    v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for i in 0..5u64 {
+            totem.notice(mut v, "n$i", kinds[i].1, width, kinds[i].0) { mut v => totem.action(mut v, "ok", "OK", totem.Action { over: kinds[i].0.tone() }, msg.clone()) }
+        }
+    }
+}
+
+/// How loud Slow Tide is along the way.
+pub fn loudness() -> Vec<f64> {
+    [std.f64.abs(std.f64.sin(i.to_f64() * 0.37) * 0.7 + std.f64.sin(i.to_f64() * 1.7) * 0.3) for i in 0..80u64]
+}
+
+pub fn toast_about(kind: totem.Alert, title: str, about: u64, picture: ui.ImageId) -> totem.Toast {
+    let (head, text): (str, str) = match kind {
+        .Done => ("SAVED", "It is on the shelf."), .Ask => ("TWO TAKES", "Both have the same name. Which one stays?")
+        .Warn => ("TOO LOUD", "The needle was in the red for nine seconds."), _ => ("NOT SAVED", "The shelf is full.")
+    }
+    let buttons: Vec<str> = match kind { .Ask => ["THE FIRST", "BOTH"], .Bad => ["TRY AGAIN"], _ => [] }
+    totem.Toast { kind, head, title: title.clone(), text, buttons, about, picture }
+}
+
+fn State.turn(mut s: State, t: Turn, mut cmds: ui.Cmds<Msg>) {
+    match t {
+        .Tabs(e) => s.turn_tab(e)
+        .Toasts(e) => {
+            // Trying again works this time.
+            if s.reels.toasts.apply(e) is .Press { about, button: 0, .. } { s.tell(.Done, about) }
+        }
+        .Tell(kind) => s.tell(kind, if kind == .Done { 0 } else { (s.reels.open ?? 0) + 1 })
+        .Stuck(on) => {
+            s.reels.stuck = on
+            cmds.focus(totem.focus_of(if on { ui.key("window").child("page").child("stuck").child("in").child("answers").child("stop") } else { ui.key("window").child("page").child("root").child("reels").child("reels-1").child("TOASTS / SLAB").child("stuck") }))
+        }
+        .Look(i) => s.reels.day = i == 1
+        .Play => {
+            s.reels.playing = !s.reels.playing
+            if s.reels.playing { cmds.after(totem.frame(totem.FPS), .Reel(.Wind)) } else { s.reels.played = 0.0 }
+        }
+        .Wind => {
+            if s.reels.playing {
+                s.reels.played += 0.01
+                if s.reels.played >= 1.0 { s.reels.playing = false; s.reels.played = 0.0 } else { cmds.after(totem.frame(totem.FPS), .Reel(.Wind)) }
+            }
+        }
+    }
+    s.reels.bar.follow(tabs_at(), all_at(), mut cmds) { e => .Reel(.Tabs(e)) }
+    s.reels.toasts.follow(news_at(), mut cmds) { e => .Reel(.Toasts(e)) }
+}
+
+/// Shows a toast about a tape, by its number plus one, or about the open one.
+fn State.tell(mut s: State, kind: totem.Alert, about: u64) {
+    let i = if about > 0 { about - 1 } else { s.reels.open ?? 0 }
+    let _ = s.reels.toasts.show(toast_about(kind, s.library.tapes[i].name, about, s.reels.covers.find(ART + i)))
+}
+
+fn State.turn_tab(mut s: State, e: totem.TabEdit) {
+    match s.reels.bar.apply(e) {
+        .None => {}
+        .Open(id) => s.reels.open = .Some(id)
+        .Close(id) => {
+            if s.reels.open == .Some(id) { s.reels.open = totem.tab_after(s.reels.tabs, id) }
+            s.reels.tabs.retain { t => t.id != id }
+        }
+        .CloseOthers(id) => s.reels.tabs.retain { t => t.id == id }
+        .CloseAll => { s.reels.tabs.clear(); s.reels.open = .None }
+        .Move { id, before } => {
+            let out: Vec<totem.Tab> = []
+            for t in s.reels.tabs {
+                if before == .Some(t.id) { out.push(tab_of_tape(s.library, id)) }
+                if t.id != id { out.push(tab_of_tape(s.library, t.id)) }
+            }
+            if before is .None { out.push(tab_of_tape(s.library, id)) }
+            s.reels.tabs = move out
+        }
+    }
+}
+
+/// Uploads the pictures of the tabs, and the one a toast about the open tape needs.
+fn Reels.fetch(mut r: Reels, window: u64, scale: f32) needs { ui.WindowHost } {
+    let (w, h) = ((26.0 * scale).to_u64(), (17.0 * scale).to_u64())
+    for t in r.tabs { if !r.covers.keep(t.id) { r.covers.put(window, t.id, sleeve(t.id, w, h), w, h) } }
+    let i = r.open ?? 0
+    let (w, h) = ((76.0 * scale).to_u64(), (48.0 * scale).to_u64())
+    if !r.covers.keep(ART + i) { r.covers.put(window, ART + i, sleeve(i, w, h), w, h) }
+}

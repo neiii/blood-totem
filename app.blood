@@ -49,7 +49,7 @@ pub fn run<S, Msg: std.Clone + std.Storable>(
     0
 }
 
-/// Fill and padding for the root of a window.
+/// Fill and padding for the root of a window, in the kit's own colours. With a theme, use `Theme.backdrop`.
 @budget(max_heap_allocs: 0)
 pub fn backdrop(pad: f32) -> ui.Style {
     ui.Style { bg: .Some(Tone.Ink.color()), pad: ui.Insets.all(pad) }

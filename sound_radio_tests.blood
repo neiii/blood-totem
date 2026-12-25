@@ -1,0 +1,188 @@
+/// The play button, the waveform and the radio cards, without a window.
+namespace totem.sound_radio_tests
+
+@derive(Copy, Eq, Show)
+enum Msg { Play, Pick(u64), Behind }
+
+struct State {
+    playing: bool = false
+    choices: Vec<totem.Choice> = []
+    chosen: Option<u64> = .None
+    width: f32 = 400.0
+    did: Vec<Msg> = []
+}
+
+fn cards() -> ui.Id { ui.key("root").child("look") }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Hug }) { mut v =>
+        totem.play_button(mut v, "play", "Slow Tide", s.playing, .Play)
+        totem.radio_cards(mut v, "look", "Look", s.choices, s.chosen, totem.RadioCards { width: s.width, card: 100.0, art: 40.0 }, { mut v, i => totem.px(mut v, 0.0, 0.0, i.to_f32() + 1.0, 5.0, .Green) }) { i => .Pick(i) }
+        v.button_box("behind", "Behind", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Behind)
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.did.push(msg)
+    if msg is .Pick(i) { s.chosen = .Some(i) }
+    if msg == .Play { s.playing = !s.playing }
+    move cmds
+}
+
+fn step(mut w: ui.Scene<Msg>, s: State) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn open(s: State) -> ui.Scene<Msg> { let w = ui.Scene.open<Msg>(512, 800.0, 800.0); step(mut w, s); w }
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) { w.input_with(mut s, ev, draw, on); step(mut w, s) }
+fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) { send(mut w, mut s, .Key { key, mods: ui.Mods {} }) }
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    send(mut w, mut s, .Down { x, y })
+    send(mut w, mut s, .Up { x, y })
+}
+
+/// Choices, where a `-` in front means that one is disabled.
+fn choices(names: [str]) -> Vec<totem.Choice> {
+    [totem.Choice { name: n.replace("-", ""), description: "What $n is", disabled: n.starts_with("-") } for n in names]
+}
+
+// Sound
+
+test "the play button says what it does, and does it by pointer and key" {
+    let s = State {}
+    let w = open(s)
+    let id = totem.focus_of(ui.key("root").child("play"))
+    assert w.a11y.speak(id) == "Play Slow Tide, button"
+    click(mut w, mut s, 13.0, 13.0)
+    assert s.playing && w.a11y.speak(id) == "Stop Slow Tide, button"
+    send(mut w, mut s, .Focus { id })
+    press(mut w, mut s, .Space)
+    assert !s.playing
+}
+
+test "a wave takes any number of peaks, and nonsense counts as silence" {
+    assert totem.wave_bars([], 4, 23.0) == [1.0, 1.0, 1.0, 1.0]
+    assert totem.wave_bars([1.0], 3, 23.0) == [23.0, 23.0, 23.0]
+    // The loudest of two for each bar.
+    assert totem.wave_bars([0.0, 1.0, 0.5, 0.2, 0.0, 0.0], 3, 23.0) == [23.0, 13.0, 1.0]
+    assert totem.wave_bars([1.0, 0.0], 4, 23.0) == [23.0, 23.0, 1.0, 1.0]
+    assert totem.wave_bars([std.f64.NAN, std.f64.INFINITY, -3.0, 7.0], 4, 23.0) == [1.0, 23.0, 1.0, 23.0]
+    assert totem.wave_bars([1.0], 0, 23.0).len() == 0
+    // An even height keeps a centre line too.
+    assert totem.wave_bars([0.0, 1.0], 2, 10.0) == [2.0, 10.0]
+}
+
+fn wave(played: f64, mut v: ui.View<Msg>) { totem.waveform(mut v, "wave", "Slow Tide", [1.0], totem.Wave { played }) }
+
+test "a wave lights the part that has been played, and says how much" {
+    for (played, lit, said) in [(0.0f64, 0u64, "0"), (0.4, 16, "40"), (1.0, 40, "100"), (3.0, 40, "100"), (-1.0, 0, "0"), (std.f64.NAN, 0, "0")] {
+        let w = ui.Scene.open<Msg>(64, 200.0, 50.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(played, mut sh, ui.OutlineText {}, wave)
+        let count: u64 = 0
+        for p in w.slab.v.decl.paints { if p.mark.fill == totem.Tone.Pink.color() { count += 1 } }
+        assert count == lit && w.slab.v.decl.paints.len() == 40
+        assert w.a11y.speak(ui.key("wave").child("text")) == "Slow Tide, $said percent played, text"
+    }
+}
+
+// Radio cards
+
+test "cards share the room, and stay at least one wide" {
+    let all = choices(["A", "B", "C"])
+    let d = totem.deck_of(all, totem.RadioCards { width: 330.0, card: 100.0, art: 40.0 })
+    assert d.across == 3 && d.places[2].x == 220.0 && d.places[2].y == 0.0
+    let d = totem.deck_of(all, totem.RadioCards { width: 319.0, card: 100.0, art: 40.0 })
+    assert d.across == 2 && d.places[2].x == 0.0 && d.places[2].y == d.places[0].h + 10.0
+    let d = totem.deck_of(all, totem.RadioCards { width: 60.0, card: 100.0, art: 40.0 })
+    assert d.across == 1 && d.places[0].w == 60.0
+    assert totem.deck_of([], totem.RadioCards { width: 60.0 }).high == 0.0
+    assert totem.deck_of(all, totem.RadioCards { width: 0.0 }).places.len() == 3
+}
+
+test "cards in a row are as high as the one with the most to say" {
+    let all: Vec<totem.Choice> = [totem.Choice { name: "A", description: "one two three four five six seven" }, totem.Choice { name: "B" }, totem.Choice { name: "C" }]
+    let d = totem.deck_of(all, totem.RadioCards { width: 210.0, card: 100.0, art: 40.0 })
+    assert d.places[0].h == d.places[1].h && d.places[2].h < d.places[0].h
+}
+
+test "the cards are one Tab stop, and the arrows choose past disabled ones and round" {
+    let s = State { choices: choices(["-A", "B", "-C", "D"]), chosen: .Some(1) }
+    let w = open(s)
+    send(mut w, mut s, .Focus { id: totem.focus_of(ui.key("root").child("play")) })
+    press(mut w, mut s, .Tab)
+    assert w.focused() == cards()
+    for (k, to) in [(ui.KeyIn.Right, 3u64), (.Down, 1), (.Left, 3), (.Up, 1), (.End, 3), (.Home, 1)] {
+        press(mut w, mut s, k)
+        assert s.chosen == .Some(to)
+    }
+    s.did.clear()
+    // Chosen already.
+    for k in [ui.KeyIn.Home, .Space, .Enter] { press(mut w, mut s, k) }
+    assert s.did.len() == 0
+    press(mut w, mut s, .Tab)
+    assert w.focused() == ui.key("root").child("behind")
+}
+
+test "with nothing chosen Space takes the first, and the arrows come in from the ends" {
+    for (k, to) in [(ui.KeyIn.Space, 1u64), (.Right, 1), (.Left, 2), (.End, 2)] {
+        let s = State { choices: choices(["-A", "B", "C"]) }
+        let w = open(s)
+        assert w.a11y.speak(cards()) == "group, Look, nothing chosen, 3 choices"
+        send(mut w, mut s, .Focus { id: cards() })
+        press(mut w, mut s, k)
+        assert s.did == [.Pick(to)]
+    }
+}
+
+test "a click chooses a card, but not a disabled one, the gap, or the chosen one" {
+    let s = State { choices: choices(["A", "B", "-C"]), chosen: .Some(0) }
+    let w = open(s)
+    for x in [50.0f32, 105.0, 270.0] { click(mut w, mut s, x, 60.0) }
+    assert s.did.len() == 0
+    click(mut w, mut s, 160.0, 60.0)
+    assert s.did == [.Pick(1)]
+}
+
+test "when every card is disabled, or there is none, nothing happens" {
+    for none in [false, true] {
+        let s = State { choices: if none { [] } else { choices(["-A", "-B"]) } }
+        let w = open(s)
+        send(mut w, mut s, .Focus { id: cards() })
+        for k in [ui.KeyIn.Right, .Left, .Home, .End, .Space] { press(mut w, mut s, k) }
+        click(mut w, mut s, 50.0, 60.0)
+        assert s.did.len() == 0
+    }
+}
+
+test "the cards say which one is chosen, and each says what it is" {
+    let s = State { choices: choices(["A", "B", "-C"]), chosen: .Some(1) }
+    let w = open(s)
+    assert w.a11y.speak(cards()) == "group, Look: B, What B is, 2 of 3"
+    let said: str = ""
+    for i in 0..3u64 { said.push("${w.a11y.speak(cards().index(i).child("card").child("text"))}|") }
+    assert said == "A, What A is, text|B, What B is, text, selected|C, What -C is, text, dimmed|"
+}
+
+test "the keyboard's outline is on the chosen card, or on the first" {
+    for (chosen, at) in [(Option<u64>.Some(1), 1u64), (.None, 0)] {
+        let s = State { choices: choices(["A", "B"]), chosen }
+        let w = open(s)
+        send(mut w, mut s, .Focus { id: cards() })
+        for i in 0..2u64 {
+            let .Some(node) = w.slab.v.decl.find(cards().index(i).child("edge")) else { assert false; return }
+            assert (w.slab.shown.style[node.to_u64()].focus_for == cards()) == (i == at)
+        }
+    }
+}
+
+test "a press on one card never chooses another" {
+    let s = State { choices: choices(["A", "B", "C"]), chosen: .Some(0) }
+    let w = open(s)
+    send(mut w, mut s, .Down { x: 160.0, y: 60.0 })
+    send(mut w, mut s, .Up { x: 270.0, y: 60.0 })
+    assert s.did == [.Pick(1)]
+}

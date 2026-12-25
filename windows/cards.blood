@@ -13,8 +13,9 @@ pub struct Card {
 /// `body` goes under it.
 @inline
 pub fn card<Msg>(mut v: ui.View<Msg>, key: str, name: str, note: str, opts: Card, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let (ground, edge) = (fill_of(v, .Ink), fill_of(v, if opts.open { .Edge } else { .Line }))
     let frame = v.style(ui.Style {
-        bg: .Some(Tone.Ink.color()), border_w: 1.0, border: .Some((if opts.open { Tone.Paper } else { Tone.Line }).color())
+        bg: .Some(ground), border_w: 1.0, border: .Some(edge)
         pad: ui.Insets.all(1.0)
     })
     let group = v.open_col(key, ui.Box { w: .Fixed(opts.width), style: frame })
@@ -31,9 +32,10 @@ priv fn card_bar<Msg>(mut v: ui.View<Msg>, name: str, note: str, w: f32, opts: C
     let note_w = std.num.min<f32>(width_of(note), std.num.max<f32>(w - 12.0, 0.0))
     for over in [false, true] {
         layer(mut v, if over { "over" } else { "idle" }, if over { .Over } else { .Idle }) { mut v =>
-            px(mut v, 0.0, 0.0, w, 17.0, if over { .Pink } else if opts.faded { .Muted } else { .Paper })
-            say(mut v, 6.0, 2.0, w - 12.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), name, .Ink)
-            say(mut v, w - 6.0 - note_w, 2.0, note_w, note, .Ink, true)
+            let ground: Tone = if over { .Pink } else if opts.faded { .Muted } else { .Head }
+            px(mut v, 0.0, 0.0, w, 17.0, ground)
+            say_in(mut v, 6.0, 2.0, w - 12.0 - (if note_w > 0.0 { note_w + SPACE } else { 0.0 }), name, .On(ground))
+            say_in(mut v, w - 6.0 - note_w, 2.0, note_w, note, .On(ground), true)
         }
     }
     let words = name.clone()
@@ -53,24 +55,24 @@ priv const KNOT: u64 = 60
 /// Draws the ties over a picture `w` by `h` points large. Each leaves its card straight, then turns to
 /// the dot on its point.
 pub fn ties<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, all: [Tie]) {
+    let inks = (fill_of(v, .Paper), fill_of(v, .Muted), fill_of(v, .Ink))
     surface(mut v, key, w, h) { mut v =>
         for part in 0..(all.len() + KNOT - 1) / KNOT {
             screen(mut v, "part$part", w, h) { mut c =>
-                for i in part * KNOT..std.num.min<u64>(all.len(), (part + 1) * KNOT) { tie_art(mut c, all[i]) }
+                for i in part * KNOT..std.num.min<u64>(all.len(), (part + 1) * KNOT) { tie_art(mut c, all[i], if all[i].lit { inks.0 } else { inks.1 }, inks.2) }
             }
         }
     }
     v.decorative()
 }
 
-priv fn tie_art(mut c: ui.canvas.Ctx, t: Tie) {
-    let ink = (if t.lit { Tone.Paper } else { Tone.Muted }).color()
+priv fn tie_art(mut c: ui.canvas.Ctx, t: Tie, ink: ui.Color, ground: ui.Color) {
     let pen = ui.canvas.StrokeStyle { width: 1.0, ink }
     let away: f64 = if t.to.x > t.card.x { 16.0 } else { -16.0 }
     let turn = ui.canvas.Pt.new((t.card.x + away).to_f32(), t.card.y.to_f32())
     let to = ui.canvas.Pt.new(t.to.x.to_f32(), t.to.y.to_f32())
     c.line(ui.canvas.Pt.new(t.card.x.to_f32(), t.card.y.to_f32()), turn, pen)
     c.line(turn, to, pen)
-    c.ring(to, 2.0, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { width: 4.0, ink: Tone.Ink.color() })
+    c.ring(to, 2.0, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { width: 4.0, ink: ground })
     c.ring(to, 3.5, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { width: 1.5, ink })
 }

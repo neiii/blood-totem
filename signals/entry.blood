@@ -42,23 +42,17 @@ pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opt
                 surface(mut v, "locked", opts.width, 35.0) { mut v =>
                     px(mut v, 0.0, 0.0, opts.width, 35.0, .Ink)
                     frame_in(mut v, 0.0, 0.0, opts.width, 35.0, .Line, true)
-                    ink_in(mut v, 11.0, 11.5, fit(text, ((opts.width - 34.0 - flag_w) / CELL).to_u64()), Tone.Paper.shade(true), CELL)
+                    ink_in(mut v, 11.0, 11.5, fit(text, ((opts.width - 34.0 - flag_w) / CELL).to_u64()), .Text(.Paper), true, CELL)
                     speak(mut v, text)
                 }
             } else {
+                let look = field_look(v, text.len() > 0)
+                let rest: Option<ui.Color> = if editing { look.bg } else { .Some(fill_of(v, .Ink)) }
                 let style = v.style(ui.Style {
-                    bg: .Some((if editing { Tone.Panel } else { Tone.Ink }).color())
-                    hover_bg: .Some(Tone.Panel.color())
-                    pressed_bg: .Some(Tone.Panel.color())
-                    border_w: 1.0
-                    border: .Some(Tone.Line.color())
-                    hover_border: .Some(Tone.Muted.color())
-                    pressed_border: .Some(Tone.Blue.color())
-                    // An empty field shows its label as the placeholder.
-                    color: .Some((if text.len() > 0 { Tone.Paper } else { Tone.Muted }).color())
-                    caret_ink: .Some(Tone.Blue.color())
+                    bg: rest
                     pad: ui.Insets { left: 11.0, top: 11.5, right: flag_w + 23.0, bottom: 10.5 }
                     font: ui.Font.sized(11.0, FIELD_FACE)
+                    ..look
                 })
                 v.field("input", label, text, ui.FieldSpec { w: .Fill, h: .Fill, style }) { move t => on(Draft { text: move t }) }
                 v.on_input { move ev =>
@@ -72,11 +66,21 @@ pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, text: str, opt
             }
             surface(mut v, "flag", opts.width, 35.0) { mut v =>
                 let tone: Tone = if off { .Muted } else if editing { .Pink } else { .Blue }
-                ink_in(mut v, opts.width - 11.0 - flag_w, 12.0, flag, tone.shade(off), CELL)
+                ink_in(mut v, opts.width - 11.0 - flag_w, 12.0, flag, .Text(tone), off, CELL)
             }
             v.decorative()
         }
         text_tail(mut v, opts)
+    }
+}
+
+/// Colours of a field to type in. An empty one shows its name or hint, which is quieter.
+fn field_look<Msg>(v: ui.View<Msg>, any: bool) -> ui.Style {
+    let ground = fill_of(v, .Panel)
+    ui.Style {
+        bg: .Some(ground), hover_bg: .Some(ground), pressed_bg: .Some(ground), border_w: 1.0
+        border: .Some(fill_of(v, .Line)), hover_border: .Some(fill_of(v, .Muted)), pressed_border: .Some(text_of(v, .Blue))
+        color: .Some(text_of(v, if any { .Paper } else { .Muted })), caret_ink: .Some(fill_of(v, .Blue))
     }
 }
 

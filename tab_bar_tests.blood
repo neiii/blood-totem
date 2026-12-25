@@ -1,0 +1,711 @@
+/// Tabs that close, and the list of them, driven by pointer and keyboard without a window.
+namespace totem.tab_bar_tests
+
+@derive(Eq)
+enum Msg { Tabs(totem.TabEdit), Behind }
+
+struct State {
+    bar: totem.TabBar = totem.TabBar {}
+    tabs: Vec<totem.Tab> = []
+    open: Option<u64> = .None
+    did: Vec<str> = []
+    width: f32 = 900.0
+}
+
+const W: f32 = 1000.0
+
+fn root() -> ui.Id { ui.key("root") }
+fn strip() -> ui.Id { root().child("page").child("tabs").child("strip") }
+fn list() -> ui.Id { root().child("all") }
+fn rows() -> ui.Id { list().child("place").child("frame").child("tabs") }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Behind)
+        v.col("page", ui.Box { w: .Hug }) { mut v =>
+            totem.tab_bar(mut v, "tabs", "Open tapes", s.bar, s.tabs, s.open, s.width) { e => .Tabs(e) }
+            v.button_box("behind", "Behind", .Fixed(200.0), .Fixed(20.0), ui.StyleId.none(), .Behind)
+        }
+        totem.tab_list(mut v, "all", s.bar, s.tabs, s.open, 600.0, 27.0, 300.0) { e => .Tabs(e) }
+    }
+}
+
+/// Answers the way an app does.
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let .Tabs(e) = msg else { s.did.push("behind"); return move cmds }
+    let line: str = match s.bar.apply(e) {
+        .None => ""
+        .Open(id) => { s.open = .Some(id); "open $id" }
+        .Close(id) => {
+            if s.open == .Some(id) { s.open = totem.tab_after(s.tabs, id) }
+            s.tabs.retain { t => t.id != id }
+            "close $id"
+        }
+        .CloseOthers(id) => { s.tabs.retain { t => t.id == id }; "others $id" }
+        .CloseAll => { s.tabs.clear(); s.open = .None; "all" }
+        .Move { id, before } => { s.move_tab(id, before); if before is .Some(b) { "move $id $b" } else { "move $id end" } }
+    }
+    if line.len() > 0 { s.did.push(line) }
+    s.bar.follow(root().child("page").child("tabs"), list(), mut cmds) { e => .Tabs(e) }
+    move cmds
+}
+
+fn State.move_tab(mut s: State, id: u64, before: Option<u64>) {
+    let out: Vec<totem.Tab> = []
+    for t in s.tabs { if before == .Some(t.id) { out.push(tab(id)) }; if t.id != id { out.push(tab(t.id)) } }
+    if before is .None { out.push(tab(id)) }
+    s.tabs = move out
+}
+
+fn tab(id: u64) -> totem.Tab { totem.Tab { id, title: "Tape $id", note: "4 min" } }
+
+/// `n` tabs, numbered from 1, with the tab `open` open.
+fn many(n: u64, open: u64) -> State { State { tabs: [tab(i + 1) for i in 0..n], open: if open > 0 { .Some(open) } else { .None } } }
+
+fn order(s: State) -> str {
+    let out: str = ""
+    for t in s.tabs { if out.len() > 0 { out.push(" ") }; out.push("${t.id}") }
+    out
+}
+
+fn step(mut w: ui.Scene<Msg>, s: State) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn open(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024, W, 500.0)
+    step(mut w, s)
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) { w.input_with(mut s, ev, draw, on); step(mut w, s) }
+fn key(mut w: ui.Scene<Msg>, mut s: State, k: ui.KeyIn, mods: ui.Mods) { send(mut w, mut s, .Key { key: k, mods }) }
+fn press(mut w: ui.Scene<Msg>, mut s: State, k: ui.KeyIn) { key(mut w, mut s, k, ui.Mods {}) }
+fn focus(mut w: ui.Scene<Msg>, mut s: State) { send(mut w, mut s, .Focus { id: strip() }) }
+fn move_to(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) { send(mut w, mut s, .Move { x, y }) }
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    move_to(mut w, mut s, x, y)
+    send(mut w, mut s, .Down { x, y })
+    send(mut w, mut s, .Up { x, y })
+}
+
+/// A press of the middle button as a window would report it, and its release.
+fn middle(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent { kind, mods: 2u32 << ui.engine.BUTTON_SHIFT, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut s, draw, on)
+        step(mut w, s)
+    }
+}
+
+fn layout(s: State) -> totem.TabLayout {
+    totem.tab_layout(s.tabs.len(), s.width, s.bar.kept)
+}
+
+fn place(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(node) = w.slab.v.decl.find(id) else { return ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+    w.slab.shown.presented[node.to_u64()]
+}
+
+/// The middle of a tab, and of its cross, while the bar isn't scrolled.
+fn on_tab(s: State, i: u64) -> f32 { layout(s).x(i) + 15.0 }
+fn on_cross(s: State, i: u64) -> f32 { layout(s).x(i) + layout(s).each - 9.0 }
+
+/// The tab the bar marks for the keyboard.
+fn marked(s: State) -> u64 { if s.bar.keys && s.tabs.len() > 0 { s.tabs[s.bar.place(s.tabs, s.open)].id } else { 0 } }
+
+// Widths
+
+test "tabs are equally wide, shrink together, and scroll when it gets tight" {
+    for (n, each, whole) in [(1u64, 176.0f32, 176.0f32), (3, 176.0, 532.0), (4, 176.0, 710.0), (6, 140.0, 850.0), (7, 120.0, 852.0), (9, 92.0, 844.0), (10, 88.0, 898.0), (25, 88.0, 2248.0)] {
+        let l = totem.tab_layout(n, 900.0, .None)
+        assert l.each == each && l.whole() == whole
+        assert l.counted == (n >= 4) && l.room == (if n >= 4 { 852.0 } else { 900.0 })
+        assert (l.most() > 0.0) == (n >= 10)
+    }
+}
+
+test "opening a tab moves none of them" {
+    for n in [3u64, 7, 12] {
+        let s = many(n, 1)
+        let w = open(s)
+        let was = layout(s).each
+        for i in 0..std.num.min<u64>(n, 8) {
+            let x = place(w, strip().child("tabs").index(i + 1)).x
+            click(mut w, mut s, on_tab(s, i), 10.0)
+            assert s.open == .Some(i + 1) && layout(s).each == was && place(w, strip().child("tabs").index(i + 1)).x == x
+        }
+    }
+}
+
+test "in a narrow bar and with none open everything still fits" {
+    let narrow = totem.tab_layout(1, 60.0, .None)
+    assert narrow.each == 60.0 && narrow.whole() == 60.0
+    for n in [0u64, 1, 5] {
+        for wide in [0.0f32, 10.0, 44.0] { assert totem.tab_layout(n, wide, .None).room >= 0.0 }
+    }
+    assert totem.tab_layout(0, 900.0, .None).whole() == 0.0
+}
+
+test "a bar that is too narrow keeps the open tab and the keyboard's in view" {
+    let s = many(20, 20)
+    let w = open(s)
+    focus(mut w, mut s)
+    let l = layout(s)
+    assert s.bar.scrolled(l, s.tabs, s.open) == l.most()
+    press(mut w, mut s, .Home)
+    assert s.bar.scrolled(l, s.tabs, s.open) == 0.0 && marked(s) == 1
+    press(mut w, mut s, .End)
+    assert s.bar.scrolled(l, s.tabs, s.open) == l.most()
+    press(mut w, mut s, .Home)
+    // The app opens another tab by itself.
+    s.open = .Some(19)
+    step(mut w, s)
+    assert s.bar.scrolled(layout(s), s.tabs, s.open) > 0.0
+}
+
+test "the wheel scrolls the bar both ways, and only as far as it goes" {
+    let s = many(20, 1)
+    let w = open(s)
+    let most = layout(s).most()
+    for (dx, dy, to) in [(0.0f32, 40.0f32, 40.0f32), (30.0, 2.0, 70.0), (0.0, 9000.0, most), (0.0, -9000.0, 0.0)] {
+        send(mut w, mut s, .Wheel { x: 100.0, y: 10.0, dx, dy })
+        assert s.bar.left == to
+    }
+}
+
+// Closing
+
+test "tab_after goes right, then left, then nowhere" {
+    let s = many(3, 1)
+    assert totem.tab_after(s.tabs, 1) == .Some(2) && totem.tab_after(s.tabs, 2) == .Some(3) && totem.tab_after(s.tabs, 3) == .Some(2)
+    assert totem.tab_after(many(1, 1).tabs, 1) is .None && totem.tab_after(s.tabs, 9) is .None
+}
+
+test "closing works on the open tab and any other, by cross, middle click, key and list" {
+    // Which one, which one is open afterwards.
+    for (close, after) in [(2u64, 3u64), (1, 2), (3, 2), (4, 2)] {
+        for way in 0..4u64 {
+            let s = many(4, 2)
+            let w = open(s)
+            let i = close - 1
+            match way {
+                0 => click(mut w, mut s, on_cross(s, i), 10.0)
+                1 => middle(mut w, mut s, on_tab(s, i), 10.0)
+                2 => {
+                    focus(mut w, mut s)
+                    press(mut w, mut s, .Home)
+                    for _ in 0..i { press(mut w, mut s, .Right) }
+                    press(mut w, mut s, if close % 2 == 0 { .Delete } else { .Backspace })
+                    assert w.focused() == strip() && marked(s) == (if close == 4 { 3 } else { close + 1 })
+                }
+                _ => {
+                    focus(mut w, mut s)
+                    press(mut w, mut s, .Down)
+                    press(mut w, mut s, .Home)
+                    for _ in 0..i { press(mut w, mut s, .Down) }
+                    press(mut w, mut s, .Delete)
+                    assert s.bar.listed && w.focused() == rows()
+                }
+            }
+            assert s.did == ["close $close"] && s.tabs.len() == 3 && s.open == .Some(after)
+        }
+    }
+}
+
+test "the only tab closes too, and takes the bar's list along" {
+    for way in 0..3u64 {
+        let s = many(1, 1)
+        let w = open(s)
+        match way {
+            0 => click(mut w, mut s, on_cross(s, 0), 10.0)
+            1 => { focus(mut w, mut s); press(mut w, mut s, .Delete) }
+            _ => { focus(mut w, mut s); press(mut w, mut s, .Down); press(mut w, mut s, .Delete) }
+        }
+        assert s.did == ["close 1"] && s.tabs.len() == 0 && s.open is .None && !s.bar.listed
+        // Keys on an empty bar do nothing.
+        focus(mut w, mut s)
+        for k in [ui.KeyIn.Left, .Enter, .Delete, .Down] { press(mut w, mut s, k) }
+        assert s.did.len() == 1
+    }
+}
+
+test "three closes in a row without moving the pointer take three tabs" {
+    let s = many(6, 1)
+    let w = open(s)
+    let x = on_cross(s, 2)
+    move_to(mut w, mut s, x, 10.0)
+    for _ in 0..3u64 { send(mut w, mut s, .Down { x, y: 10.0 }); send(mut w, mut s, .Up { x, y: 10.0 }) }
+    assert s.did == ["close 3", "close 4", "close 5"] && layout(s).each == 140.0
+    // Once the pointer leaves, the others grow again.
+    move_to(mut w, mut s, 500.0, 300.0)
+    assert layout(s).each == 176.0
+}
+
+test "a press that ends elsewhere closes and opens nothing" {
+    let s = many(3, 1)
+    let w = open(s)
+    let x = on_cross(s, 1)
+    send(mut w, mut s, .Down { x, y: 10.0 })
+    send(mut w, mut s, .Up { x: x - 60.0, y: 10.0 })
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Up { x: on_tab(s, 1), y: 200.0 })
+    assert s.did.len() == 0 && s.bar.drag is .None
+}
+
+// Opening and dragging
+
+test "a click opens when the button comes up, a shaky one too" {
+    let s = many(3, 1)
+    let w = open(s)
+    let x = on_tab(s, 2)
+    send(mut w, mut s, .Down { x, y: 10.0 })
+    assert s.did.len() == 0
+    send(mut w, mut s, .Move { x: x + 3.0, y: 11.0 })
+    send(mut w, mut s, .Up { x: x + 3.0, y: 11.0 })
+    assert s.did == ["open 3"] && s.open == .Some(3) && marked(s) == 0
+}
+
+test "a tab can be dragged to either end, and back to its place" {
+    let s = many(4, 1)
+    let w = open(s)
+    for (from, to, said, now) in [(1u64, 2.0f32, "move 2 1", "2 1 3 4"), (0, 850.0, "move 2 end", "1 3 4 2")] {
+        send(mut w, mut s, .Down { x: on_tab(s, from), y: 10.0 })
+        send(mut w, mut s, .Move { x: to, y: 10.0 })
+        send(mut w, mut s, .Up { x: to, y: 10.0 })
+        assert s.did[s.did.len() - 1] == said && order(s) == now && s.open == .Some(1)
+    }
+    s.did.clear()
+    let x = on_tab(s, 1)
+    for to in [x + 30.0, x - 20.0, x + 150.0] {
+        send(mut w, mut s, .Down { x, y: 10.0 })
+        send(mut w, mut s, .Move { x: to, y: 10.0 })
+        assert s.bar.drag is .Moving { .. }
+        send(mut w, mut s, .Up { x: to, y: 10.0 })
+    }
+    assert s.did.len() == 0
+}
+
+test "Escape calls a drag off, and so does losing the window" {
+    let s = many(4, 1)
+    let w = open(s)
+    for ev in 0..2u64 {
+        send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+        send(mut w, mut s, .Move { x: 800.0, y: 10.0 })
+        press(mut w, mut s, .Right)
+        assert s.bar.drag is .Moving { .. }
+        if ev == 0 { press(mut w, mut s, .Escape) } else { send(mut w, mut s, .Cancel) }
+        assert s.bar.drag is .None
+        send(mut w, mut s, .Up { x: 800.0, y: 10.0 })
+    }
+    assert s.did.len() == 0
+}
+
+test "a drag whose tab goes away drops nothing" {
+    let s = many(4, 1)
+    let w = open(s)
+    send(mut w, mut s, .Down { x: on_tab(s, 2), y: 10.0 })
+    send(mut w, mut s, .Move { x: 800.0, y: 10.0 })
+    s.tabs.retain { t => t.id != 3 }
+    step(mut w, s)
+    send(mut w, mut s, .Up { x: 800.0, y: 10.0 })
+    assert s.did.len() == 0 && s.bar.drag is .None
+    // The same for one that is only pressed.
+    send(mut w, mut s, .Down { x: on_tab(s, 2), y: 10.0 })
+    s.tabs.retain { t => t.id != 4 }
+    step(mut w, s)
+    send(mut w, mut s, .Up { x: 750.0, y: 10.0 })
+    assert s.did.len() == 0 && s.bar.drag is .None
+}
+
+test "the bar scrolls on while a dragged tab rests at its end" {
+    let s = many(30, 1)
+    let w = open(s)
+    let l = layout(s)
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Move { x: l.room - 5.0, y: 10.0 })
+    let t: u64 = 0
+    for _ in 0..20u64 { t += 16_000_000; send(mut w, mut s, .Tick { now_ns: t }) }
+    assert s.bar.left > 100.0 && s.bar.left < l.most()
+    for _ in 0..400u64 { t += 16_000_000; send(mut w, mut s, .Tick { now_ns: t }) }
+    assert s.bar.left == l.most()
+    send(mut w, mut s, .Up { x: l.room - 1.0, y: 10.0 })
+    assert s.did == ["move 2 end"]
+    let left = s.bar.left
+    for _ in 0..10u64 { t += 16_000_000; send(mut w, mut s, .Tick { now_ns: t }) }
+    assert s.bar.left == left
+}
+
+// Keyboard
+
+test "the bar is one Tab stop, and the arrows only mark" {
+    let s = many(5, 3)
+    let w = open(s)
+    press(mut w, mut s, .Tab)
+    assert w.focused() == strip() && marked(s) == 3
+    for (k, at) in [(ui.KeyIn.Left, 2u64), (.Left, 1), (.Left, 1), (.End, 5), (.Right, 5), (.Home, 1), (.Right, 2)] {
+        press(mut w, mut s, k)
+        assert marked(s) == at && s.did.len() == 0
+    }
+    press(mut w, mut s, .Enter)
+    press(mut w, mut s, .Right)
+    press(mut w, mut s, .Space)
+    assert s.did == ["open 2", "open 3"]
+    press(mut w, mut s, .Tab)
+    assert w.focused() == root().child("page").child("behind") && marked(s) == 0
+}
+
+test "Alt moves the tab the keyboard is on, and stops at both ends" {
+    let s = many(3, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    let alt = ui.Mods { opt: true }
+    for (k, now) in [(ui.KeyIn.Left, "1 2 3"), (.Right, "2 1 3"), (.Right, "2 3 1"), (.Right, "2 3 1"), (.Left, "2 1 3")] {
+        key(mut w, mut s, k, alt)
+        assert order(s) == now && marked(s) == 1
+    }
+}
+
+test "shortcuts and a click's own keyboard focus leave no mark" {
+    let s = many(3, 1)
+    let w = open(s)
+    click(mut w, mut s, on_tab(s, 1), 10.0)
+    assert w.focused() == strip() && marked(s) == 0
+    key(mut w, mut s, .Left, ui.Mods { cmd: true })
+    key(mut w, mut s, .Enter, ui.Mods { ctrl: true })
+    assert s.did == ["open 2"] && marked(s) == 0
+    press(mut w, mut s, .Left)
+    assert marked(s) == 1
+}
+
+// List
+
+test "the number opens the list, and the keyboard goes there and back" {
+    let s = many(6, 2)
+    let w = open(s)
+    click(mut w, mut s, 880.0, 10.0)
+    assert s.bar.listed && w.focused() == rows() && s.bar.list.at == 1
+    press(mut w, mut s, .Escape)
+    assert !s.bar.listed && w.focused() == strip()
+    press(mut w, mut s, .Down)
+    assert s.bar.listed && w.focused() == rows()
+    // A press outside.
+    click(mut w, mut s, 50.0, 400.0)
+    assert !s.bar.listed && w.focused() == strip() && s.did.len() == 0
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Enter)
+    assert s.did == ["open 3"] && !s.bar.listed && w.focused() == strip()
+}
+
+test "the keyboard reaches every tab of a long list, and what stands below it" {
+    let s = many(40, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .End)
+    assert s.bar.list.at == 39 && s.bar.list.top == 28.0 * 19.0
+    let menu = list()
+    press(mut w, mut s, .Down)
+    assert w.focused() == totem.entry_of(menu, "others")
+    press(mut w, mut s, .Down)
+    assert w.focused() == totem.entry_of(menu, "all")
+    press(mut w, mut s, .Up)
+    press(mut w, mut s, .Up)
+    assert w.focused() == rows()
+    for id in [totem.entry_of(menu, "others"), totem.entry_of(menu, "all"), rows()] { press(mut w, mut s, .Tab); assert w.focused() == id }
+    press(mut w, mut s, .End)
+    press(mut w, mut s, .Enter)
+    assert s.did == ["open 40"]
+    // It opens on the tab the keyboard is on.
+    press(mut w, mut s, .Down)
+    assert s.bar.list.at == 39 && s.bar.list.top == 28.0 * 19.0
+}
+
+test "the list closes tabs by their cross and stays, and closes the others or all" {
+    let s = many(5, 2)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    let .Some(node) = w.slab.v.decl.find(rows()) else { assert false; return }
+    let r = w.slab.shown.presented[node.to_u64()]
+    click(mut w, mut s, r.x + r.w - 8.0, r.y + 19.0 * 3.0 + 8.0)
+    assert s.did == ["close 4"] && s.bar.listed
+    send(mut w, mut s, .Activate { id: totem.entry_of(list(), "others") })
+    assert s.did[1..] == ["others 2"] && order(s) == "2" && !s.bar.listed && w.focused() == strip()
+    press(mut w, mut s, .Down)
+    // There are no others now.
+    assert w.slab.v.decl.find(totem.entry_of(list(), "others")) is .None
+    send(mut w, mut s, .Activate { id: totem.entry_of(list(), "all") })
+    assert s.did[2..] == ["all"] && s.tabs.len() == 0 && !s.bar.listed
+}
+
+test "without an open tab the list can't close the others" {
+    let s = many(5, 0)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    assert s.bar.listed && w.slab.v.decl.find(totem.entry_of(list(), "others")) is .None
+    assert w.slab.v.decl.find(totem.entry_of(list(), "all")) is .Some(_)
+}
+
+// Words
+
+test "the bar and its tabs say what they are" {
+    let s = many(3, 2)
+    s.tabs[1] = totem.Tab { id: 2, title: "Slow Tide", note: "4 min", going: .Part(0.4) }
+    let w = open(s)
+    focus(mut w, mut s)
+    let words = "Slow Tide, 4 min, 2 of 3, open, 40 percent"
+    assert w.a11y.speak(strip()) == "group, Open tapes: $words"
+    let node = strip().child("tabs").index(2)
+    assert w.a11y.speak(node.child("text")) == "$words, text, selected"
+    assert w.a11y.speak(node.child("end").child("cross")) == "Close Slow Tide, text"
+    for (going, said) in [(totem.Going.Idle, "1 of 3"), (.Waiting, "waiting"), (.Asks, "needs an answer"), (.Failed, "failed"), (.Part(std.f32.NAN), "0 percent"), (.Part(7.0), "100 percent")] {
+        s.tabs[0] = totem.Tab { id: 1, title: "T", going }
+        step(mut w, s)
+        assert w.a11y.speak(strip().child("tabs").index(1).child("text")).contains("$said, text")
+    }
+}
+
+/// The letters painted on the bar between two places.
+fn letters(w: ui.Scene<Msg>, layer: str, from: f32, to: f32) -> str {
+    let .Some(node) = w.slab.v.decl.find(strip().child("tabs").child(layer)) else { return "no layer" }
+    let out: str = ""
+    for p in w.slab.v.decl.paint_texts {
+        let at = p.byte_off.to_u64()
+        if p.node == node && p.x >= from && p.x < to { out.push(std.text.from_utf8_slice(w.slab.v.decl.bytes[at..at + p.byte_len.to_u64()]) catch { std.Malformed { .. } => "?" }) }
+    }
+    out
+}
+
+test "a narrow tab shows its whole title and its cross only under the pointer" {
+    let s = many(10, 1)
+    s.tabs[4] = totem.Tab { id: 5, title: "Copper Engine" }
+    let w = open(s)
+    let hint = root().child("page").child("tabs").child("name")
+    let (from, to) = (layout(s).x(4), layout(s).x(5))
+    assert letters(w, "ground", from, to) == "Copper" && w.slab.v.decl.find(hint) is .None
+    move_to(mut w, mut s, on_tab(s, 4), 10.0)
+    assert letters(w, "ground", from, to) == "Copper×" && w.slab.v.decl.find(hint) is .Some(_)
+    // A title that fits needs no hint.
+    move_to(mut w, mut s, on_tab(s, 5), 10.0)
+    assert letters(w, "ground", from, to) == "Copper" && w.slab.v.decl.find(hint) is .None
+    click(mut w, mut s, on_cross(s, 4), 10.0)
+    assert s.did == ["close 5"]
+}
+
+test "a wide tab leaves room for the cross, which the open one always shows" {
+    let s = many(3, 1)
+    s.tabs[1] = totem.Tab { id: 2, title: "Copper Engine and Company" }
+    let w = open(s)
+    let l = layout(s)
+    assert letters(w, "ground", l.x(0), l.x(1)) == "Tape 1×" && letters(w, "ground", l.x(1), l.x(2)) == "Copper Engine…"
+    move_to(mut w, mut s, on_tab(s, 1), 10.0)
+    assert letters(w, "ground", l.x(1), l.x(2)) == "Copper Engine…×"
+}
+
+test "a tab only shows a sign when it needs someone" {
+    let s = many(6, 1)
+    let all: [(totem.Going, str); 6] = [(.Idle, ""), (.Waiting, ""), (.Part(0.4), ""), (.Asks, "?"), (.Failed, "!"), (.Idle, "")]
+    for i in 0..6u64 { s.tabs[i] = totem.Tab { id: i + 1, title: "T", going: all[i].0 } }
+    let w = open(s)
+    for i in 0..6u64 { assert letters(w, "over", layout(s).x(i), layout(s).x(i + 1)) == all[i].1 }
+}
+
+// Between two events
+
+test "keys act on the tab the app has just opened, not on the one clicked before" {
+    let s = many(4, 1)
+    let w = open(s)
+    click(mut w, mut s, on_tab(s, 0), 10.0)
+    s.did.clear()
+    s.open = .Some(4)
+    step(mut w, s)
+    assert w.a11y.speak(strip()).contains("Tape 4")
+    press(mut w, mut s, .Delete)
+    assert s.did == ["close 4"]
+}
+
+test "a bar that was gone starts afresh" {
+    let s = many(1, 1)
+    let w = open(s)
+    click(mut w, mut s, on_cross(s, 0), 10.0)
+    assert s.tabs.len() == 0
+    s.tabs = many(10, 0).tabs
+    s.open = .Some(1)
+    step(mut w, s)
+    assert layout(s).each == 88.0
+    // A drag from before ends with the first sign of the pointer.
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Move { x: 700.0, y: 10.0 })
+    s.tabs = many(3, 0).tabs
+    s.tabs.retain { t => t.id != 2 }
+    step(mut w, s)
+    send(mut w, mut s, .Move { x: 705.0, y: 10.0 })
+    assert s.bar.drag is .None
+}
+
+test "Tab brings the keyboard's tab into view, and so does choosing the open one from the list" {
+    for listed in [false, true] {
+        let s = many(40, 1)
+        let w = open(s)
+        send(mut w, mut s, .Wheel { x: 100.0, y: 10.0, dx: 0.0, dy: 700.0 })
+        assert s.bar.left == 700.0
+        if listed {
+            click(mut w, mut s, 880.0, 10.0)
+            press(mut w, mut s, .Enter)
+            assert s.did == ["open 1"]
+        } else { press(mut w, mut s, .Tab); assert marked(s) == 1 }
+        assert s.bar.scrolled(layout(s), s.tabs, s.open) == 0.0
+    }
+}
+
+test "the mark comes with a key and only with one" {
+    let s = many(5, 1)
+    let w = open(s)
+    let tick = ui.Input.Tick { now_ns: 16_000_000 }
+    // The list, opened and closed with the mouse.
+    click(mut w, mut s, 880.0, 10.0)
+    click(mut w, mut s, 50.0, 400.0)
+    send(mut w, mut s, tick)
+    assert w.focused() == strip() && marked(s) == 0
+    click(mut w, mut s, 880.0, 10.0)
+    let .Some(node) = w.slab.v.decl.find(rows()) else { assert false; return }
+    let r = w.slab.shown.presented[node.to_u64()]
+    click(mut w, mut s, r.x + 60.0, r.y + 28.0)
+    send(mut w, mut s, .Tick { now_ns: 32_000_000 })
+    assert s.did == ["open 2"] && marked(s) == 0
+    // A key after a click shows where the keyboard is.
+    press(mut w, mut s, .Delete)
+    assert s.did[1..] == ["close 2"] && marked(s) == 3
+    // And the list closed with a key does too.
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Escape)
+    send(mut w, mut s, .Tick { now_ns: 48_000_000 })
+    assert marked(s) == 3
+}
+
+test "beside the tabs a press marks nothing" {
+    let s = many(2, 1)
+    let w = open(s)
+    click(mut w, mut s, 800.0, 10.0)
+    send(mut w, mut s, .Tick { now_ns: 16_000_000 })
+    assert w.focused() == strip() && marked(s) == 0
+    press(mut w, mut s, .Tab)
+    press(mut w, mut s, .Tab)
+    focus(mut w, mut s)
+    assert marked(s) == 1
+}
+
+test "the list keeps to its tab when others come and go" {
+    let s = many(5, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .End)
+    s.tabs = [tab(9), tab(1), tab(2), tab(3), tab(4), tab(5)]
+    step(mut w, s)
+    press(mut w, mut s, .Delete)
+    assert s.did == ["close 5"]
+    // The next one up then.
+    press(mut w, mut s, .Delete)
+    assert s.did[1..] == ["close 4"]
+}
+
+test "shortcuts in the list go to the app" {
+    let s = many(3, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    for k in [ui.KeyIn.Backspace, .Delete, .Space] { key(mut w, mut s, k, ui.Mods { cmd: true }) }
+    assert s.did.len() == 0 && s.bar.listed
+}
+
+test "the entries below the list work with Enter and Space, and Escape leaves from there" {
+    for (k, said) in [(ui.KeyIn.Enter, "others 1"), (.Space, "others 1"), (.Escape, "")] {
+        let s = many(3, 1)
+        let w = open(s)
+        focus(mut w, mut s)
+        press(mut w, mut s, .Down)
+        send(mut w, mut s, .Focus { id: totem.entry_of(list(), "others") })
+        press(mut w, mut s, k)
+        assert std.text.join(s.did, " ") == said && !s.bar.listed && w.focused() == strip()
+    }
+}
+
+test "a middle click during a drag calls the drag off, and counts for the tab under it" {
+    let s = many(4, 1)
+    let w = open(s)
+    send(mut w, mut s, .Down { x: on_tab(s, 1), y: 10.0 })
+    send(mut w, mut s, .Move { x: 700.0, y: 10.0 })
+    middle(mut w, mut s, on_tab(s, 2), 10.0)
+    assert s.did == ["close 3"] && s.bar.drag is .None && order(s) == "1 2 4"
+}
+
+/// Another app: it goes to its page when a tab opens.
+fn on_page(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let was = s.did.len()
+    let out = on(mut s, move msg, move cmds)
+    if s.did.len() > was && s.did[was].starts_with("open") { out.focus(root().child("page").child("behind")) }
+    move out
+}
+
+test "a bar without the keyboard shows no mark" {
+    let s = many(5, 1)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Down)
+    press(mut w, mut s, .Down)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, on_page)
+    step(mut w, s)
+    assert s.open == .Some(2) && w.focused() == root().child("page").child("behind") && marked(s) == 0
+    // Everything closed by key, and then something new.
+    for way in [0u64, 1] {
+        let s = many(1, 1)
+        let w = open(s)
+        focus(mut w, mut s)
+        press(mut w, mut s, .Down)
+        if way == 0 { send(mut w, mut s, .Focus { id: totem.entry_of(list(), "all") }); press(mut w, mut s, .Enter) } else { press(mut w, mut s, .Delete) }
+        assert s.tabs.len() == 0
+        s.tabs = many(3, 0).tabs
+        step(mut w, s)
+        assert marked(s) == 0
+    }
+}
+
+test "the mark goes to the next tab, also when the app opens none" {
+    let s = many(5, 3)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Delete)
+    assert marked(s) == 4
+    let s = many(5, 3)
+    let w = open(s)
+    focus(mut w, mut s)
+    press(mut w, mut s, .Delete)
+    s.open = .None
+    step(mut w, s)
+    assert marked(s) == 4
+    press(mut w, mut s, .Right)
+    assert marked(s) == 5
+    // An `open` that names no tab counts as none.
+    s.open = .Some(77)
+    step(mut w, s)
+    assert marked(s) == 5
+    press(mut w, mut s, .Left)
+    assert marked(s) == 4
+}
+
+test "closing the list with a click on the bar leaves no mark" {
+    let s = many(5, 1)
+    let w = open(s)
+    click(mut w, mut s, 880.0, 10.0)
+    click(mut w, mut s, on_tab(s, 0), 10.0)
+    move_to(mut w, mut s, on_tab(s, 1), 10.0)
+    move_to(mut w, mut s, on_tab(s, 2), 10.0)
+    assert !s.bar.listed && marked(s) == 0
+}

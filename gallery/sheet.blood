@@ -1,24 +1,26 @@
-/// `blood run totem.gallery.sheet.main`: draws every component to `assets/gallery.png`, without
-/// opening a window. `magick assets/gallery.png -strip +dither -colors 256 PNG8:assets/gallery.png` then
-/// makes it a third of the size.
+/// `blood run totem.gallery.sheet.main`: draws every component to `assets/gallery.png`, and again in the light
+/// set to `assets/gallery-day.png`, without opening a window.
+/// `magick assets/gallery.png -strip +dither -colors 256 PNG8:assets/gallery.png` then makes one a third of
+/// the size.
 namespace totem.gallery.sheet
 
 @derive(Copy, Eq)
 enum Msg { Noop }
 
 const W: f32 = 1205.0
-const H: f32 = 4083.0
+const H: f32 = 5097.0
 /// Inside of a section's frame, and of a cell as wide as that.
 const RACK: f32 = 1123.0
 const LIST_W: f32 = RACK - 32.0
 const GRID_H: f32 = 340.0
 
-struct State { samples: Vec<f64>, trail: Vec<totem.Point>, table: totem.gallery.Library, grid: totem.gallery.Library }
+struct State { theme: totem.Theme = totem.Theme {}, art: totem.Pictures = totem.Pictures {}, samples: Vec<f64>, trail: Vec<totem.Point>, table: totem.gallery.Library, grid: totem.gallery.Library }
 
 fn key(name: str, face: totem.Face) -> Option<totem.Binding> { .Some(totem.Binding { keys: [name.clone()], face }) }
 
 fn big(mut v: ui.View<Msg>, k: str, text: str, size: f32, tone: totem.Tone) {
-    let st = v.style(ui.Style { color: .Some(tone.color()), font: totem.font(size) })
+    let color = totem.text_of(v, tone)
+    let st = v.style(ui.Style { color: .Some(color), font: totem.font(size) })
     v.text(k, text, st)
 }
 
@@ -26,14 +28,16 @@ fn big(mut v: ui.View<Msg>, k: str, text: str, size: f32, tone: totem.Tone) {
 fn section(mut v: ui.View<Msg>, name: str, count: str, note: str, tone: totem.Tone, body: |mut ui.View<Msg>| -> ()) {
     v.col(name, ui.Box { gap: 14.0 }) { mut v =>
         v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            let block = v.style(ui.Style { bg: .Some(tone.color()) })
+            let ink = totem.fill_of(v, tone)
+            let block = v.style(ui.Style { bg: .Some(ink) })
             v.col("block", ui.Box { w: .Fixed(8.0), h: .Fixed(22.0), style: block }) { mut _v => }
             big(mut v, "name", name, 22.0, .Paper)
             big(mut v, "count", count, 22.0, tone)
             v.col("space", ui.Box { w: .Fill }) { mut _v => }
             totem.label(mut v, "note", note, totem.Label { tone: .Muted })
         }
-        let lines = v.style(ui.Style { bg: .Some(totem.Tone.Line.color()) })
+        let ink = totem.fill_of(v, .Line)
+        let lines = v.style(ui.Style { bg: .Some(ink) })
         v.col("rack", ui.Box { gap: 1.0, pad: ui.Insets.all(1.0), style: lines }) { mut v => body(mut v) }
     }
 }
@@ -43,7 +47,8 @@ fn line(mut v: ui.View<Msg>, k: str, body: |mut ui.View<Msg>| -> ()) {
 }
 
 fn cell(mut v: ui.View<Msg>, name: str, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
-    let ground = v.style(ui.Style { bg: .Some(totem.Tone.Ink.color()) })
+    let ink = totem.fill_of(v, .Ink)
+    let ground = v.style(ui.Style { bg: .Some(ink) })
     v.col(name, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 16.0, pad: ui.Insets.all(16.0), style: ground }) { mut v =>
         totem.label(mut v, "caption", name, totem.Label { tone: .Muted })
         v.col("body", ui.Box { gap: 10.0 }) { mut v => body(mut v) }
@@ -51,7 +56,8 @@ fn cell(mut v: ui.View<Msg>, name: str, w: f32, h: f32, body: |mut ui.View<Msg>|
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(totem.backdrop(40.0))
+    totem.use_theme(mut v, s.theme)
+    let root = v.style(s.theme.backdrop(40.0))
     v.col("root", ui.Box { h: .Fill, gap: 44.0, style: root }) { mut v =>
         v.row("head", ui.Box { align: .End }) { mut v =>
             v.col("names", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
@@ -61,11 +67,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("space", ui.Box { w: .Fill }) { mut _v => }
             v.row("stats", ui.Box { w: .Hug, gap: 36.0 }) { mut v =>
                 v.col("in", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    big(mut v, "n", "13", 44.0, .Pink)
+                    big(mut v, "n", "15", 44.0, .Pink)
                     totem.label(mut v, "l", "SIGNALS", totem.Label { tone: .Muted })
                 }
                 v.col("out", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    big(mut v, "n", "31", 44.0, .Green)
+                    big(mut v, "n", "32", 44.0, .Green)
                     totem.label(mut v, "l", "READOUTS", totem.Label { tone: .Muted })
                 }
                 v.col("long", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
@@ -73,16 +79,16 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     totem.label(mut v, "l", "LISTS", totem.Label { tone: .Muted })
                 }
                 v.col("parts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    big(mut v, "n", "15", 44.0, .Blue)
+                    big(mut v, "n", "19", 44.0, .Blue)
                     totem.label(mut v, "l", "WINDOW PARTS", totem.Label { tone: .Muted })
                 }
             }
         }
         section(mut v, "Lists", "2", "THOUSANDS OF THINGS", .Amber) { mut v => lists(s, mut v) }
-        section(mut v, "Windows", "15", "WHAT AN ORDINARY WINDOW NEEDS", .Blue) { mut v => windows(mut v) }
-        section(mut v, "Signals", "13", "TAKE INPUT", .Pink) { mut v => signals(s, mut v) }
+        section(mut v, "Windows", "19", "WHAT AN ORDINARY WINDOW NEEDS", .Blue) { mut v => windows(s, mut v) }
+        section(mut v, "Signals", "15", "TAKE INPUT", .Pink) { mut v => signals(s, mut v) }
         section(mut v, "Level and state", "10", "HOW MUCH, AND WHETHER IT IS ON", .Green) { mut v => level(mut v) }
-        section(mut v, "Time", "5", "WHEN IT HAPPENED", .Blue) { mut v => time(s, mut v) }
+        section(mut v, "Time", "6", "WHEN IT HAPPENED", .Blue) { mut v => time(s, mut v); sound(mut v) }
         section(mut v, "Plots", "4", "WHERE IT IS", .Red) { mut v => plots(s, mut v) }
         section(mut v, "Text", "12", "WHAT IT SAYS", .Paper) { mut v => words(mut v) }
     }
@@ -103,11 +109,47 @@ fn small_window(mut v: ui.View<Msg>, w: f32, h: f32, body: |mut ui.View<Msg>| ->
     v.vh = vh
 }
 
-fn windows(mut v: ui.View<Msg>) {
+fn windows(s: State, mut v: ui.View<Msg>) {
     small_parts(mut v)
     boxes(mut v)
     cards_and_words(mut v)
     cell(mut v, "notice", RACK, 80.0) { mut v => erased(mut v) }
+    cell(mut v, "tab_bar", RACK, 113.0) { mut v =>
+        totem.tab_bar(mut v, "c", "Open tapes", totem.TabBar {}, tapes(s, 5), .Some(0), LIST_W) { _e => .Noop }
+        totem.tab_bar(mut v, "d", "Open tapes", totem.TabBar {}, tapes(s, 14), .Some(6), LIST_W) { _e => .Noop }
+    }
+    line(mut v, "4") { mut v =>
+        cell(mut v, "tab_list", 352.0, 420.0) { mut v => small_window(mut v, 320.0, 340.0) { mut v => every_tab(s, mut v) } }
+        cell(mut v, "toasts", 408.0, 420.0) { mut v => small_window(mut v, 376.0, 373.0) { mut v => totem.toasts(mut v, "c", told(s), 0.0, 0.0) { _e => .Noop } } }
+        cell(mut v, "notice, louder", 361.0, 420.0) { mut v => totem.gallery.notices(mut v, "c", 329.0, .Noop) }
+    }
+    cell(mut v, "slab", RACK, 175.0) { mut v => jammed(mut v) }
+}
+
+fn every_tab(s: State, mut v: ui.View<Msg>) {
+    totem.tab_list(mut v, "c", totem.TabBar { listed: true }, tapes(s, 14), .Some(0), 0.0, 0.0, 320.0) { _e => .Noop }
+}
+
+fn jammed(mut v: ui.View<Msg>) {
+    totem.slab(mut v, "c", "THE TAPE IS STUCK", "Stop the machine before it pulls the tape out of its reel. Nothing else works until then.", LIST_W) { mut v =>
+        totem.action(mut v, "stop", "STOP", totem.Action { weight: .Default, over: .Red }, .Noop)
+        totem.action(mut v, "wait", "WAIT", totem.Action { over: .Red }, .Noop)
+    }
+}
+
+/// The first `n` tapes of the shelf as tabs.
+fn tapes(s: State, n: u64) -> Vec<totem.Tab> {
+    let out: Vec<totem.Tab> = []
+    for i in 0..n { out.push(totem.Tab { picture: s.art.find(i), ..totem.gallery.tab_of_tape(s.table, i) }) }
+    out
+}
+
+/// A toast of three kinds.
+fn told(s: State) -> totem.Toasts {
+    let t = totem.Toasts {}
+    let kinds: [totem.Alert; 3] = [.Ask, .Bad, .Done]
+    for i in 0..3u64 { let _ = t.show(totem.gallery.toast_about(kinds[i], s.table.tapes[i].name, 0, s.art.find(100 + i))) }
+    t
 }
 
 // The compiler refuses a piece with a body two blocks deep in here, so these have functions of their own.
@@ -263,6 +305,13 @@ fn signals(s: State, mut v: ui.View<Msg>) {
             }) { move _d => .Noop }
         }
     }
+    line(mut v, "4") { mut v =>
+        cell(mut v, "radio_cards", 380.0, 216.0) { mut v => totem.gallery.looks(mut v, "c", false, 340.0) { _i => .Noop } }
+        cell(mut v, "play_button", 742.0, 216.0) { mut v =>
+            totem.play_button(mut v, "a", "Slow Tide", false, .Noop)
+            totem.play_button(mut v, "b", "Slow Tide", true, .Noop)
+        }
+    }
 }
 
 fn level(mut v: ui.View<Msg>) {
@@ -349,6 +398,10 @@ fn time(s: State, mut v: ui.View<Msg>) {
             totem.sparkline(mut v, "b", s.samples, totem.Sparkline { plot: .Filled, latest: false })
         }
     }
+}
+
+fn sound(mut v: ui.View<Msg>) {
+    cell(mut v, "waveform", RACK, 90.0) { mut v => totem.waveform(mut v, "c", "Slow Tide", totem.gallery.loudness(), totem.Wave { width: 239.0, played: 0.4 }) }
 }
 
 fn plots(s: State, mut v: ui.View<Msg>) {
@@ -456,8 +509,11 @@ pub fn main() -> u8 {
         if !totem.install_font(mut sh, "assets/fonts/DepartureMono-Regular.otf") { return 3 }
         let (table, grid) = shelves()
         grid.fetch(sh.host_handle(), LIST_W, GRID_H, 2.0)
+        let art = totem.Pictures {}
+        for i in 0..14u64 { art.put(sh.host_handle(), i, totem.gallery.sleeve(i, 52, 34), 52, 34) }
+        for i in 0..3u64 { art.put(sh.host_handle(), 100 + i, totem.gallery.sleeve(i, 152, 96), 152, 96) }
         let s = State {
-            samples: [22.0, 38.0, 31.0, 55.0, 47.0, 68.0, 60.0, 82.0, 58.0, 71.0, 44.0, 62.0, 75.0, 52.0, 66.0, 70.0]
+            art, samples: [22.0, 38.0, 31.0, 55.0, 47.0, 68.0, 60.0, 82.0, 58.0, 71.0, 44.0, 62.0, 75.0, 52.0, 66.0, 70.0]
             trail: [
                 totem.Point { x: -44.0, y: -30.0 }, totem.Point { x: -30.0, y: 8.0 }, totem.Point { x: -12.0, y: -10.0 }
                 totem.Point { x: 4.0, y: 22.0 }, totem.Point { x: 20.0, y: 12.0 }
@@ -471,6 +527,13 @@ pub fn main() -> u8 {
             let kind = w.step_host_with(s, mut sh, draw)
             let _ = sh.present_offscreen(mut w, kind, false)
         }
-        if sh.screenshot("assets/gallery.png") { 0 } else { 4 }
+        if !sh.screenshot("assets/gallery.png") { return 4 }
+        s.theme = totem.Theme.day()
+        for _ in 0..2u64 {
+            w.invalidate()
+            let kind = w.step_host_with(s, mut sh, draw)
+            let _ = sh.present_offscreen(mut w, kind, false)
+        }
+        if sh.screenshot("assets/gallery-day.png") { 0 } else { 4 }
     }
 }

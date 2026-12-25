@@ -73,7 +73,7 @@ pub enum PlayheadStyle { Checker, Solid, Overlay }
 
 /// The dithered wake behind a cursor on pixel `x`. It stops at the left edge.
 priv fn wake<Msg>(mut v: ui.View<Msg>, x: f32, h: f32, off: bool) {
-    let ink = Tone.Line.shade(off)
+    let ink = Pen.Fill(.Line).shade(v, off)
     let w = std.num.min<f32>(24.0, std.f32.floor(x / 4.0) * 4.0)
     screen(mut v, "wake", x + 1.0, h) { mut c => dither(mut c, x - w, 0.0, w, h, 2.0, 1, ink) }
 }
@@ -86,7 +86,7 @@ priv fn cursor<Msg>(mut v: ui.View<Msg>, x: f32, h: f32, off: bool) {
 
 priv fn now_flag<Msg>(mut v: ui.View<Msg>, x: f32, cell: f32) {
     px(mut v, x, 2.0, 28.0, LINE, .Green)
-    ink_in(mut v, x + 2.0, 2.0, "NOW", Tone.Ink.color(), cell)
+    ink_in(mut v, x + 2.0, 2.0, "NOW", .On(.Green), false, cell)
 }
 
 /// Where playback is.
@@ -118,7 +118,7 @@ pub fn time_axis<Msg>(mut v: ui.View<Msg>, key: str, elapsed: f64, span: f64, op
     let window = "${Format.Plain.text(span)}s"
     surface(mut v, key, 180.0, 28.0) { mut v =>
         px(mut v, 0.0, 7.0, std.num.max<f32>(43.0, tight_width(run) + 3.0), LINE, .Paper)
-        tight(mut v, 2.0, 7.0, run, .Ink)
+        tight_on(mut v, 2.0, 7.0, run, .Paper)
         if opts.clock is .Some(s) {
             let day = std.f64.floor(std.f64.abs(s)).to_u64() % 86400
             let hour = Format.Padded(2).text((day / 3600).to_f64())
@@ -266,14 +266,15 @@ pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, samples: [f64], opts: Spark
     }
     v.col(key, ui.Box { w: .Fixed(165.0), gap: 6.0 }) { mut v =>
         surface(mut v, "trace", 165.0, 47.0) { mut v =>
+            let (dots, below) = (fill_of(v, .Line), Pen.Fill(.Red).on_ground(v, 0.56))
             screen(mut v, "shade", 165.0, 47.0) { mut c =>
-                dashed(mut c, (0.0, 23.5), (165.0, 23.5), 1.0, 1.0, 4.0, Tone.Line.color())
+                dashed(mut c, (0.0, 23.5), (165.0, 23.5), 1.0, 1.0, 4.0, dots)
                 if opts.plot == .Filled {
                     for x in 0..165u64 {
                         let from = shade[x].to_u64() + (shade[x].to_u64() + x) % 2
                         if from >= 46 { continue }
                         let cx = x.to_f32() + 0.5
-                        dashed(mut c, (cx, from.to_f32()), (cx, 46.0), 1.0, 1.0, 2.0, Tone.Red.on_ground(0.56))
+                        dashed(mut c, (cx, from.to_f32()), (cx, 46.0), 1.0, 1.0, 2.0, below)
                     }
                 }
             }

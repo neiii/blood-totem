@@ -52,7 +52,7 @@ priv fn push_button<Msg>(mut v: ui.View<Msg>, key: str, action: str, name: str, 
     layer(mut v, "idle", if off { .Always } else { .Idle }) { mut v =>
         stamp(mut v, 9.0, 6.0, totem.art.OPEN, .Pink, off)
         stamp(mut v, w - 15.0, 6.0, totem.art.CLOSE, .Pink, off)
-        ink_in(mut v, 23.0, 8.0, action, Tone.Paper.shade(off), CELL)
+        ink_in(mut v, 23.0, 8.0, action, .Text(.Paper), off, CELL)
     }
     if off { let _ = move msg } else {
         layer(mut v, "hover", .Hover) { mut v =>
@@ -63,9 +63,9 @@ priv fn push_button<Msg>(mut v: ui.View<Msg>, key: str, action: str, name: str, 
         }
         layer(mut v, "down", .Press) { mut v =>
             px(mut v, 3.0, 3.0, w - 6.0, 21.0, .Pink)
-            sprite(mut v, 9.0, 7.0, totem.art.OPEN_PRESS, .Ink)
-            sprite(mut v, w - 15.0, 7.0, totem.art.CLOSE_PRESS, .Ink)
-            ink(mut v, 23.0, 9.0, action, .Ink)
+            stamp_on(mut v, 9.0, 7.0, totem.art.OPEN_PRESS, .Pink, false)
+            stamp_on(mut v, w - 15.0, 7.0, totem.art.CLOSE_PRESS, .Pink, false)
+            ink_on(mut v, 23.0, 9.0, action, .Pink)
         }
         press_area(mut v, name, .Pink, false, move msg) { mut _v => () }
     }
@@ -194,7 +194,7 @@ priv fn option_art<Msg>(mut v: ui.View<Msg>, name: str, selected: bool, when: Wh
         right += b.width() + 8.0
     }
     let room = std.num.max<f32>(0.0, (opts.width - x - 19.0 - right) / CELL)
-    ink_in(mut v, x + 19.0, y + 1.0, fit(name, room.to_u64()), tone.shade(off), CELL)
+    ink_in(mut v, x + 19.0, y + 1.0, fit(name, room.to_u64()), .Text(tone), off, CELL)
 }
 
 /// One option of a selector.
@@ -315,9 +315,10 @@ pub fn selector<Msg>(mut v: ui.View<Msg>, key: str, label: str, choices: [Choice
 /// The clear button under an option's face. Keyboard focus opens a dark gap inside its edge.
 priv fn choice_hit<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg) {
     let clear = ui.Color.clear()
+    let (ground, ring) = (fill_of(v, .Ink), text_of(v, .Blue))
     let style = v.style(ui.Style {
-        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(Tone.Ink.color())
-        border_w: 1.0, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(Tone.Blue.color())
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(ground)
+        border_w: 1.0, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(ring)
         font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero()
     })
     v.button_box("action", label, .Fill, .Fill, style, move msg)
@@ -347,18 +348,18 @@ priv fn choice_frame<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, on: bool, off: bo
 priv fn choice_face<Msg>(mut v: ui.View<Msg>, c: Choice, w: f32, h: f32, on: bool, pressed: bool, off: bool) {
     let lit = on && !pressed
     if lit || pressed { dab(mut v, 3.0, 3.0, w - 6.0, h - 6.0, if lit { .Blue } else { .Ink }, off) }
-    let text: Tone = if pressed { .Blue } else if on { .Ink } else { .Paper }
+    let text: Pen = if pressed { .Text(.Blue) } else if on { .On(.Blue) } else { .Text(.Paper) }
     let y = std.f32.floor((h - 35.0) / 2.0)
     if c.code.len() == 0 {
-        ink_in(mut v, (w - width_of(c.name)) / 2.0, y + 12.0, c.name, text.shade(off), CELL)
+        ink_in(mut v, (w - width_of(c.name)) / 2.0, y + 12.0, c.name, text, off, CELL)
         return
     }
     let code_w = width_of(c.code) + 8.0
     let x = (w - code_w - 6.0 - width_of(c.name)) / 2.0
-    if lit || pressed { dab(mut v, x, y + 9.0, code_w, 17.0, if lit { .Ink } else { .Blue }, off) }
-    let code: Tone = if lit { .Blue } else if pressed { .Ink } else { .Muted }
-    ink_in(mut v, x + 4.0, y + 12.0, c.code, code.shade(off), CELL)
-    ink_in(mut v, x + code_w + 6.0, y + 12.0, c.name, text.shade(off), CELL)
+    if lit { dab_on(mut v, x, y + 9.0, code_w, 17.0, .Blue, off) } else if pressed { dab(mut v, x, y + 9.0, code_w, 17.0, .Blue, off) }
+    let code: Pen = if lit { .Fill(.Blue) } else if pressed { .On(.Blue) } else { .Text(.Muted) }
+    ink_in(mut v, x + 4.0, y + 12.0, c.code, code, off, CELL)
+    ink_in(mut v, x + code_w + 6.0, y + 12.0, c.name, text, off, CELL)
 }
 
 /// What a trigger pad reports. A drag off the pad still ends in `.Release`, and a key strikes when it
@@ -471,13 +472,13 @@ priv fn pad_art<Msg>(mut v: ui.View<Msg>, action: str, when: When, off: bool) {
     let x = 8.5 + (48.0 - width_of(text)) / 2.0
     if when == .Press {
         px(mut v, 5.0, 6.0, 54.0, 54.0, .Pink)
-        ink(mut v, x, 27.0, text, .Ink)
+        ink_on(mut v, x, 27.0, text, .Pink)
         return
     }
     dab(mut v, 5.0, 4.0, 54.0, 56.0, .Line, off)
     dab(mut v, 6.0, 5.0, 52.0, 52.0, .Panel, off)
     if when == .Hover { sprite(mut v, 5.0, 4.0, totem.art.CORNERS_HOVER, .Paper) } else { stamp(mut v, 5.0, 4.0, totem.art.CORNERS, .Pink, off) }
-    ink_in(mut v, x, 25.0, text, if when == .Hover { Tone.Pink.color() } else { Tone.Paper.shade(off) }, CELL)
+    ink_in(mut v, x, 25.0, text, .Text(if when == .Hover { .Pink } else { .Paper }), off, CELL)
 }
 
 @derive(Copy, Eq, Show)
@@ -539,11 +540,11 @@ priv fn play_art<Msg>(mut v: ui.View<Msg>, running: bool, off: bool) {
     if off { return }
     layer(mut v, "hover", .Hover) { mut v =>
         px(mut v, 3.0, 3.0, 21.0, 21.0, .Blue)
-        play_glyph(mut v, 3.0, running, .Ink, false)
+        play_glyph_on(mut v, 3.0, running, .Blue)
     }
     layer(mut v, "down", .Press) { mut v =>
         px(mut v, 3.0, 3.0, 21.0, 21.0, .Paper)
-        play_glyph(mut v, 4.0, running, .Ink, false)
+        play_glyph_on(mut v, 4.0, running, .Paper)
     }
 }
 
@@ -551,12 +552,16 @@ priv fn play_glyph<Msg>(mut v: ui.View<Msg>, y: f32, running: bool, tone: Tone, 
     if running { stamp(mut v, 3.0, y, totem.art.PAUSE, tone, off) } else { stamp(mut v, 3.0, y, totem.art.PLAY, tone, off) }
 }
 
+priv fn play_glyph_on<Msg>(mut v: ui.View<Msg>, y: f32, running: bool, ground: Tone) {
+    if running { stamp_on(mut v, 3.0, y, totem.art.PAUSE, ground, false) } else { stamp_on(mut v, 3.0, y, totem.art.PLAY, ground, false) }
+}
+
 priv fn stop_art<Msg>(mut v: ui.View<Msg>, stopped: bool, off: bool) {
     layer(mut v, "idle", if off { .Always } else { .Idle }) { mut v => stop_square(mut v, 9.0, .Red, stopped, off) }
     if off { return }
     layer(mut v, "hover", .Hover) { mut v =>
         px(mut v, 7.0, 7.0, 13.0, 13.0, .Red)
-        if !stopped { px(mut v, 10.0, 10.0, 7.0, 7.0, .Ink) }
+        if !stopped { dab_on(mut v, 10.0, 10.0, 7.0, 7.0, .Red, false) }
     }
     layer(mut v, "down", .Press) { mut v =>
         px(mut v, 7.0, 8.0, 13.0, 13.0, .Red)
