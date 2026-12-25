@@ -77,12 +77,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 fn contents(s: State, mut v: ui.View<Msg>) {
     let root = v.style(totem.backdrop(24.0))
     v.scroll("root", ui.Box { h: .Fill, gap: 28.0, style: root }) { mut v =>
-        let top: Vec<totem.FaceKey> = [
-            totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
-        ]
-        totem.header(mut v, "title", "TOTEM", totem.Header {
-            keys: move top, status: "13 SIGNALS / 31 READOUTS / 2 LISTS / 15 WINDOW PARTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}"
-        })
         lists(s, mut v)
         desk(s.desk, mut v)
         signals(s, mut v)
@@ -318,6 +312,12 @@ fn readouts(s: State, mut v: ui.View<Msg>) {
                 totem.Run { text: " from the bass there.\nThen raise the kick until the meter reads 85." }
             ]
             totem.chat_output(mut v, "reply", runs, totem.ChatOutput { compact: true, header: "RESPONSE", time: .Some(75.0), streaming: true })
+        }
+        cell(mut v, "HEADER", 232.0) { mut v =>
+            let keys: Vec<totem.FaceKey> = [
+                totem.FaceKey { key: "K", action: "fire", face: .Green }, totem.FaceKey { key: "J", action: "source" }
+            ]
+            totem.header(mut v, "title", "TOTEM", totem.Header { keys: move keys, status: "61 PARTS", simulation: "SIM ${s.hits}", motion: "MOT ${totem.FPS}" })
         }
         cell(mut v, "BINDING / FACE KEYS", 290.0) { mut v =>
             let pad: Vec<totem.FaceKey> = [

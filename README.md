@@ -68,6 +68,8 @@ Drag the diamond, or focus it and use the arrow keys.
 
 `totem.run` opens a window and loads the font. A relative font path starts from the folder the app is launched in, and needs a slash: without the `./`, macOS looks for an installed font by that name. If you open windows yourself, call `totem.install_font` on each one.
 
+On a Mac, `ui` draws under the close, minimise and zoom buttons, and doesn't say how much room they take. Keep the top left corner free: about 80 points across and 30 down.
+
 ## How it works
 
 - **Signals take input, Readouts show values.** The fader sends you each edit. The meter draws whatever number you give it.

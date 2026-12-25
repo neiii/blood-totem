@@ -41,41 +41,74 @@ pub struct Desk {
     pub named: Option<u64> = .None
 }
 
-const BAR: f32 = 31.0
+/// One row of the bar, with the line under it.
+const ROW: f32 = 30.0
+/// Where words may start in the first row. On a Mac `ui` draws under the close, minimise and zoom
+/// buttons, which end near 69.
+const STRIP_X: f32 = 84.0
+const TAG_W: f32 = 48.0
 const MENU_W: f32 = 200.0
 const SPEEDS: [str; 3] = ["HALF SPEED", "FULL SPEED", "DOUBLE SPEED"]
 
 // Where the keyboard can be sent.
 fn in_bar(key: str) -> ui.Id { totem.focus_of(ui.key("window").child("page").child("bar").child("line").child(key)) }
+fn undo_at() -> ui.Id { totem.focus_of(ui.key("window").child("page").child("bar").child("strip").child("news").child("notice").child("line").child("undo")) }
 fn asking() -> ui.Id { ui.key("window").child("ask") }
 fn choosing() -> ui.Id { ui.key("window").child("more") }
 fn on_desk(row: str, cell: str) -> ui.Id { ui.key("window").child("page").child("root").child("desk").child(row).child(cell) }
 
+/// Two low rows. The first one belongs to the Mac's window buttons, so nothing to press stands in it
+/// but the answers to a notice. A notice takes the place of the name, so the page never jumps.
 fn bar(s: State, mut v: ui.View<Msg>) {
+    let wide = v.width()
+    let panel = v.style(ui.Style { bg: .Some(totem.Tone.Panel.color()) })
     v.col("bar", ui.Box {}) { mut v =>
-        v.row("line", ui.Box { h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        v.stack("strip", ui.Box { h: .Fixed(ROW) }) { mut v =>
+            v.col("ground", ui.Box {}) { mut v =>
+                v.row("name", ui.Box { h: .Fixed(ROW - 1.0), align: .Center, justify: .Center, style: panel }) { mut v =>
+                    if s.desk.notice.len() == 0 { quiet(mut v, "words", "TOTEM GALLERY") }
+                }
+                rule(mut v)
+            }
+            if s.desk.notice.len() > 0 { news(s.desk.notice, wide, mut v) }
+        }
+        v.row("line", ui.Box { h: .Fixed(ROW - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            totem.surface(mut v, "tag", TAG_W, 17.0) { mut v =>
+                totem.px(mut v, 0.0, 0.0, TAG_W, 17.0, .Paper)
+                totem.ink(mut v, 4.0, 3.0, "TOTEM", .Ink)
+            }
             totem.action(mut v, "more", "MORE", totem.Action {}, .Desk(.More(true)))
             totem.action(mut v, "ask", "CLEAR TRAIL", totem.Action { weight: .Danger, disabled: s.trail.len() == 0 }, .Desk(.Ask))
+            v.col("gap", ui.Box { h: .Fixed(1.0) }) { mut _v => () }
+            quiet(mut v, "status", if wide < 760.0 { "61 PARTS" } else { "61 PARTS / ${SPEEDS[s.desk.speed]} / SIM ${s.hits}" })
         }
-        v.row("rule", ui.Box { h: .Fixed(1.0) }) { mut v => rule(mut v) }
-        if s.desk.notice.len() > 0 {
-            totem.notice(mut v, "notice", s.desk.notice, v.width()) { mut v =>
-                totem.action(mut v, "undo", "UNDO", totem.Action {}, .Desk(.Undo))
-                totem.action(mut v, "ok", "OK", totem.Action {}, .Desk(.Dismiss))
-            }
+        rule(mut v)
+    }
+}
+
+/// The notice, to the right of the window buttons. It is as wide as its words, so that its answers stay near them.
+fn news(text: str, wide: f32, mut v: ui.View<Msg>) {
+    let left = STRIP_X - 12.0
+    let w = std.num.max<f32>(std.num.min<f32>(totem.width_of(text) + 160.0, wide - left), 0.0)
+    v.row("news", ui.Box { pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        totem.notice(mut v, "notice", text, w) { mut v =>
+            totem.action(mut v, "undo", "UNDO", totem.Action {}, .Desk(.Undo))
+            totem.action(mut v, "ok", "OK", totem.Action {}, .Desk(.Dismiss))
         }
     }
 }
 
+fn quiet(mut v: ui.View<Msg>, key: str, text: str) { totem.label(mut v, key, text, totem.Label { tone: .Muted, even: true }) }
+
 fn rule(mut v: ui.View<Msg>) {
     let line = v.style(ui.Style { bg: .Some(totem.Tone.Line.color()) })
-    v.col("line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => () }
+    v.col("rule", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => () }
 }
 
 /// What lies over the window.
 fn over(s: State, mut v: ui.View<Msg>) {
     if s.desk.more {
-        let stops = totem.menu(mut v, "more", 24.0, BAR, MENU_W, .Desk(.More(false))) { mut v =>
+        let stops = totem.menu(mut v, "more", 24.0 + TAG_W + 8.0, ROW * 2.0, MENU_W, .Desk(.More(false))) { mut v =>
             for i in 0..3u64 { totem.entry(mut v, "speed$i", SPEEDS[i], MENU_W - 2.0, totem.Entry { lamp: .Some(s.desk.speed == i) }, .Desk(.Speed(i))) }
             totem.entry(mut v, "export", "EXPORT", MENU_W - 2.0, totem.Entry { note: "SOON", disabled: true }, .Desk(.Nothing))
             totem.entry(mut v, "clear", "CLEAR TRAIL", MENU_W - 2.0, totem.Entry { note: "${s.trail.len()}", danger: true, disabled: s.trail.len() == 0 }, .Desk(.Ask))
@@ -193,7 +226,7 @@ fn State.answer(mut s: State, move d: Do, mut cmds: ui.Cmds<Msg>) {
             s.desk.kept = std.mem.take(mut s.trail)
             s.desk.notice = "The trail is clear."
             // Its button is off now, so the keyboard goes to what can be done next.
-            cmds.focus(totem.focus_of(ui.key("window").child("page").child("bar").child("notice").child("line").child("undo")))
+            cmds.focus(undo_at())
         }
         .Undo => { s.trail = std.mem.take(mut s.desk.kept); s.desk.notice = ""; cmds.focus(in_bar("ask")) }
         .Dismiss => { s.desk.notice = ""; cmds.focus(in_bar("more")) }

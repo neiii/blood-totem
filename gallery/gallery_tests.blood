@@ -88,7 +88,7 @@ test "the keyboard goes into the gallery's menu and dialog, and comes back" {
     press(mut w, mut s, .Enter)
     press(mut w, mut s, .Tab)
     press(mut w, mut s, .Enter)
-    assert s.trail.len() == 0 && w.focused() == totem.focus_of(bar.child("notice").child("line").child("undo"))
+    assert s.trail.len() == 0 && w.focused() == totem.focus_of(bar.child("strip").child("news").child("notice").child("line").child("undo"))
     press(mut w, mut s, .Enter)
     assert s.trail.len() == 5 && w.focused() == totem.focus_of(bar.child("line").child("ask"))
 }
@@ -108,4 +108,39 @@ test "the gallery hands the keyboard on when a tab moves or a search is cleared"
     press(mut w, mut s, .Char { ch: 97 })
     w.input_with(mut s, .Activate { id: find.child("clear").child("cross").child("action") }, totem.gallery.draw, totem.gallery.on)
     assert s.desk.find == "" && w.focused() == totem.focus_of(find)
+}
+
+fn place_of(w: ui.Scene<totem.gallery.Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(node) = w.slab.v.decl.find(id) else { return ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+    w.slab.shown.presented[node.to_u64()]
+}
+
+test "the gallery's bar keeps clear of the Mac's window buttons, and a notice doesn't move the page" {
+    let window = ui.key("window")
+    let bar = window.child("page").child("bar")
+    let undo = totem.focus_of(bar.child("strip").child("news").child("notice").child("line").child("undo"))
+    for wide in [1180.0f32, 420.0, 300.0] {
+        let s = totem.gallery.State.demo()
+        let w = ui.Scene.open<totem.gallery.Msg>(4096, wide, 900.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+        let more = place_of(w, totem.focus_of(bar.child("line").child("more")))
+        // The window buttons end near 69 across and 23 down. Whole points keep the edges sharp.
+        assert more.y == 35.0
+        let page = place_of(w, window.child("page").child("root")).y
+        press(mut w, mut s, .Tab)
+        press(mut w, mut s, .Enter)
+        let menu = place_of(w, window.child("more").child("place").child("frame"))
+        assert menu.x == more.x && menu.y == 60.0
+        press(mut w, mut s, .Escape)
+        s.desk.notice = "The trail is clear, and so is everything else that was ever kept on this very long tape."
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, totem.gallery.draw)
+        assert place_of(w, window.child("page").child("root")).y == page
+        let words = place_of(w, bar.child("strip").child("news").child("notice").child("line").child("text"))
+        let button = place_of(w, undo)
+        let ok = place_of(w, totem.focus_of(bar.child("strip").child("news").child("notice").child("line").child("ok")))
+        assert words.x == 84.0 && button.x >= words.x + words.w && button.y == 5.0
+        assert ok.x + ok.w <= wide
+    }
 }
