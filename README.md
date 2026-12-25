@@ -4,6 +4,8 @@ Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Sign
 
 **[TOTEMui](https://github.com/iltimasd/totemui) is the work of Iltimas Doha**, who created the concept, design and components for Svelte 5. This is an unofficial community port.
 
+**You're on the `experimental` branch.** It adds components that TOTEMui doesn't have, so far the long lists. [`master`](https://github.com/neiii/blood-totem/tree/master) has the port alone.
+
 ![Seven instruments in motion: a fader, an encoder, an XY pad, a scope, event lanes, a transport and a trigger pad](assets/hero.gif)
 
 [Quickstart](#quickstart) · [Components](#components) · [Original Svelte demo](https://totem.iltim.as) · [Figma library](https://www.figma.com/design/tuosG9NRmJjFBGFJ4oTAMQ)
@@ -19,7 +21,7 @@ Package {
     name: "mixer"
     entry: "mixer.main"
     deps: [
-        Dep { name: "totem", source: .Git { url: "https://github.com/neiii/blood-totem", branch: "master" }, allow_ffi: true }
+        Dep { name: "totem", source: .Git { url: "https://github.com/neiii/blood-totem", branch: "experimental" }, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }
@@ -77,7 +79,7 @@ Drag the diamond, or focus it and use the arrow keys.
 ## Gallery
 
 ```sh
-git clone https://github.com/neiii/blood-totem
+git clone --branch experimental https://github.com/neiii/blood-totem
 cd blood-totem
 blood run totem.gallery.main
 ```
