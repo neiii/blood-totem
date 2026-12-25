@@ -275,7 +275,8 @@ pub fn TabBar.apply(mut s: TabBar, e: TabEdit) -> TabChange {
     s.seen = e.seen
     s.look = .None
     let from_list = s.listed
-    if !(e.touch is .Focus(_)) { s.quiet = false }
+    // The pointer may move on before the keyboard gets here.
+    if !(e.touch is .Focus(_) | .Over(_) | .Scroll) { s.quiet = false }
     let change = s.touched(e)
     // A key on the bar shows where the keyboard is, also right after a click. From the list the keyboard has yet
     // to come back, and `Focus` says when it does.

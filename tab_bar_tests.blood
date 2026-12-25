@@ -656,3 +656,13 @@ test "the mark goes to the next tab, also when the app opens none" {
     press(mut w, mut s, .Left)
     assert marked(s) == 4
 }
+
+test "closing the list with a click on the bar leaves no mark" {
+    let s = many(5, 1)
+    let w = open(s)
+    click(mut w, mut s, 880.0, 10.0)
+    click(mut w, mut s, on_tab(s, 0), 10.0)
+    move_to(mut w, mut s, on_tab(s, 1), 10.0)
+    move_to(mut w, mut s, on_tab(s, 2), 10.0)
+    assert !s.bar.listed && marked(s) == 0
+}

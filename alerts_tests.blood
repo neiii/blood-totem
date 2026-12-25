@@ -529,3 +529,29 @@ test "a key that comes up on a clicked toast says nothing" {
     until(mut w, mut s, 0, 9000)
     assert !is_there(w, a)
 }
+
+test "a click on a button doesn't hold a toast the keyboard was on before" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, totem.Toast { kind: .Done, head: "a", buttons: ["OK"] })
+    send(mut w, mut s, .Focus { id: toast(a) })
+    send(mut w, mut s, .Focus { id: ui.key("root").child("behind") })
+    let r = rect(w, button(a, 0, 0))
+    send(mut w, mut s, .Move { x: r.x + 9.0, y: r.y + 9.0 })
+    send(mut w, mut s, .Down { x: r.x + 9.0, y: r.y + 9.0 })
+    send(mut w, mut s, .Move { x: 590.0, y: 5.0 })
+    send(mut w, mut s, .Up { x: 590.0, y: 5.0 })
+    until(mut w, mut s, 0, 9000)
+    assert !is_there(w, a)
+}
+
+test "closing one toast doesn't let go of the one the keyboard is on" {
+    let s = State {}
+    let w = open(s)
+    let a = show(mut w, mut s, done("a"))
+    let b = show(mut w, mut s, bad("b"))
+    send(mut w, mut s, .Focus { id: toast(a) })
+    send(mut w, mut s, .Activate { id: toast(b) })
+    until(mut w, mut s, 0, 9000)
+    assert is_there(w, a) && w.focused() == toast(a)
+}

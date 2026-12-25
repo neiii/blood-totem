@@ -158,6 +158,7 @@ pub fn Toasts.apply(mut t: Toasts, e: ToastsEdit) -> ToastChange {
     match e.does {
         .Over(on) => {
             t.pressed = .None
+            if on && t.pointer != .Some(e.id) { t.from = .None }
             if on { t.pointer = .Some(e.id) } else if t.pointer == .Some(e.id) { t.pointer = .None }
             t.let_go()
             .None
@@ -182,8 +183,8 @@ pub fn Toasts.apply(mut t: Toasts, e: ToastsEdit) -> ToastChange {
         // A button can't say that it was clicked. With the pointer on its toast it probably was, unless a key had
         // come as far as the toast.
         .Button => { t.come(e.id, t.pointer != .Some(e.id) || t.from == .Some(e.id)); .None }
-        .Close => { t.by_key = false; t.take(i, e.key); .Closed { id: e.id, about } }
-        .Press(button) => { t.by_key = false; t.take(i, e.key); .Press { id: e.id, about, button } }
+        .Close => { if t.keys == .Some(e.id) { t.by_key = false }; t.take(i, e.key); .Closed { id: e.id, about } }
+        .Press(button) => { if t.keys == .Some(e.id) { t.by_key = false }; t.take(i, e.key); .Press { id: e.id, about, button } }
         .Time => {
             if t.is_held() { t.all[i].time = .Late; return .None }
             t.take(i, false)
