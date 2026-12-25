@@ -751,9 +751,6 @@ test "a hint stays inside the window, and a search field leaves room for its cro
     let .Some(paper) = w.slab.v.decl.find(root().child("hint").child("paper")) else { assert false; return }
     let at = w.slab.shown.presented[paper.to_u64()]
     assert at.x + at.w == 300.0
-    // What is under it can still be pressed.
-    let .Some(hint) = w.slab.v.decl.find(root().child("hint")) else { assert false; return }
-    assert !w.slab.v.decl.styles[w.slab.v.decl.style[hint.to_u64()].to_u64()].blocks_input
     let .Some(field) = w.slab.v.decl.find(totem.focus_of(root().child("find"))) else { assert false; return }
     let .Some(cross) = w.slab.v.decl.find(root().child("find").child("clear").child("cross")) else { assert false; return }
     let (f, c) = (w.slab.shown.presented[field.to_u64()], w.slab.shown.presented[cross.to_u64()])
@@ -771,4 +768,110 @@ test "a tie leaves its card straight and ends on its point, brighter when lit" {
     assert (ends[0][0], ends[0][1]) == (21.0, 5.0) && (ends[1][0], ends[1][1]) == (40.0, 30.0)
     assert (ends[4][0], ends[4][1]) == (29.0, 5.0) && (ends[5][0], ends[5][1]) == (9.0, 40.0)
     assert std.simd.f16x4.to_array(all[0].ink)[0] > std.simd.f16x4.to_array(all[4].ink)[0]
+}
+
+fn named(_s: u8, mut v: ui.View<Undo>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        totem.action(mut v, "under", "PRESS ME NOW", totem.Action {}, .Now)
+        totem.hint(mut v, "hint", 290.0, 0.0, "Right")
+        totem.hint(mut v, "over", 40.0, 0.0, "Over")
+    }
+}
+
+test "a hint follows a narrower window, and what is under it can still be pressed" {
+    let s: u8 = 0
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    w.input_with(mut s, .Down { x: 40.0, y: 8.0 }, named, undone)
+    w.input_with(mut s, .Up { x: 40.0, y: 8.0 }, named, undone)
+    assert s == 1
+    // Draw what the click changed first, so that only the resize is left to answer.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    w.input_with(mut s, .Resize { width: 200.0, height: 200.0 }, named, undone)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, named)
+    let .Some(paper) = w.slab.v.decl.find(root().child("hint").child("paper")) else { assert false; return }
+    let at = w.slab.shown.presented[paper.to_u64()]
+    assert at.x + at.w == 200.0
+}
+
+fn mixed(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => scrolling(mut v) }
+}
+
+fn scrolling(mut v: ui.View<Msg>) {
+    let stops = totem.menu(mut v, "more", 0.0, 190.0, 120.0, .Close) { mut v =>
+        totem.entry(mut v, "top", "TOP", 118.0, totem.Entry {}, .Keep)
+        v.scroll("long", ui.Box { h: .Fixed(57.0) }) { mut v => for i in 0..8u64 { totem.entry(mut v, "e$i", "E", 118.0, totem.Entry {}, .Keep) } }
+        v.col("group", ui.Box { gap: 3.0, pad: ui.Insets.all(2.0) }) { mut v =>
+            totem.entry(mut v, "a", "A", 114.0, totem.Entry {}, .Keep)
+            totem.entry(mut v, "b", "B", 114.0, totem.Entry {}, .Keep)
+        }
+    }
+    stops.keys(mut v) { id => .Go(id) }
+}
+
+test "arrows pass over a menu's scroll area, and groups count for its height" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(512, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mixed)
+    let frame = more().child("place").child("frame")
+    let .Some(node) = w.slab.v.decl.find(frame) else { assert false; return }
+    let at = w.slab.shown.presented[node.to_u64()]
+    // Two of edge, an entry, the scroll area, and the group.
+    assert at.h == 2.0 + 19.0 + 57.0 + 45.0 && at.y + at.h == 200.0
+    let group = frame.child("group")
+    for id in [item("top"), totem.focus_of(group.child("a")), totem.focus_of(group.child("b")), item("top")] {
+        w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, mixed, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mixed)
+        assert w.focused() == id
+    }
+}
+
+fn lookalike(_s: u8, mut v: ui.View<Undo>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => plain_answers(mut v) }
+}
+
+fn plain_answers(mut v: ui.View<Undo>) {
+    let _stops = totem.dialog(mut v, "ask", "ASK", 200.0, .None, { mut v =>
+        v.stack("seat", ui.Box { w: .Hug }) { mut v =>
+            v.stack("in", ui.Box { w: .Hug }) { mut v => v.button("plain", "Plain", .Now) }
+            totem.action(mut v, "default", "NO", totem.Action {}, .Now)
+        }
+    }) { mut v => totem.label(mut v, "b", "B", totem.Label {}) }
+}
+
+test "only a Default action is the default answer, whatever the keys are called" {
+    let s: u8 = 0
+    let w = ui.Scene.open<Undo>(256, 300.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, lookalike)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, lookalike, undone)
+    assert s == 0
+}
+
+fn asks_table(_s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => table_question(mut v) }
+}
+
+fn table_question(mut v: ui.View<Msg>) {
+    let stops = totem.dialog(mut v, "ask", "WHICH?", 300.0, .None, { mut v => totem.action(mut v, "keep", "KEEP", totem.Action { weight: .Default }, .Keep) }) { mut v =>
+        totem.table(mut v, "list", "Tapes", totem.Rows {}, [.Item(0), .Item(1)], [totem.Column { name: "NAME" }], totem.Table { width: 260.0, height: 80.0 }, { _i => totem.Row { cells: [.Text { text: "Tape" }] } }) { _e => .Pick(7) }
+    }
+    stops.keys(mut v) { id => .Go(id) }
+}
+
+test "a table in a dialog keeps its own Enter" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(512, 400.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, asks_table)
+    for (id, word) in [(totem.body_of(ask()).child("list").child("body"), "pick 7"), (answer("keep"), "keep")] {
+        w.input_with(mut s, .Focus { id }, asks_table, on)
+        assert w.focused() == id
+        s.did.clear()
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, asks_table, on)
+        assert s.did == [word.clone()]
+    }
 }

@@ -23,7 +23,7 @@ pub struct Action { pub weight: Weight = .Normal, pub disabled: bool = false }
 /// Height of `action`, `tick`, `lamp` and `entry`.
 const LOW: f32 = 19.0
 /// Marks the seat of a `Default` action, so that a dialog can find it.
-const DEFAULT: str = "default"
+const DEFAULT: str = "totem:default"
 
 /// A button 19 points high, for bars, rows and dialogs. `button` is the big one.
 pub fn action<Msg>(mut v: ui.View<Msg>, key: str, name: str, opts: Action, move msg: Msg) {
