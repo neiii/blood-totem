@@ -10,7 +10,7 @@ Pixel-sharp instruments for native [Blood](https://blood-lang.org) apps: 13 Sign
 
 ## Quickstart
 
-You need Blood 0.0.21 and Clang 16 or later. On Linux, read [the note below](#linux) first.
+You need Blood 0.0.25 and Clang 16 or later. On Linux, read [the note below](#linux) first.
 
 Add both packages to your `package.blood`:
 
