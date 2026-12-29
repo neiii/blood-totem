@@ -150,7 +150,7 @@ priv fn rings<Msg>(mut v: ui.View<Msg>, side: f32, radii: [f32]) {
     v.canvas_static("rings", ui.Size { w: side, h: side }) { mut c =>
         let center = ui.canvas.Pt.new(side / 2.0, side / 2.0)
         for r in radii {
-            c.arc(center, r, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle.plain(Tone.Muted.color().with_alpha(0.56)))
+            c.arc(center, r, 0.0, motion.TAU, ui.canvas.StrokeStyle.plain(Tone.Muted.color().with_alpha(0.56)))
         }
     }
     v.decorative()
