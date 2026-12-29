@@ -49,6 +49,7 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, action: str, opts: Button, mov
 priv fn push_button<Msg>(mut v: ui.View<Msg>, key: str, action: str, name: str, off: bool, move msg: Msg) {
     let w = width_of(action) + 46.0
     let group = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(27.0) })
+    if off { speak_disabled(mut v, name) }
     layer(mut v, "idle", if off { .Always } else { .Idle }) { mut v =>
         stamp(mut v, 9.0, 6.0, totem.art.OPEN, .Pink, off)
         stamp(mut v, w - 15.0, 6.0, totem.art.CLOSE, .Pink, off)
@@ -90,7 +91,7 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, opt
     if opts.label { strip(mut v, "label", [.Text { text: label.clone(), tone: .Paper, cell: SNUG }]) }
     let row = v.open_row("row", ui.Box { w: .Hug, gap: 8.0, align: .Center })
     let contact = v.open_stack("control", ui.Box { w: .Fixed(52.0), h: .Fixed(28.0) })
-    if opts.disabled { let _ = move msg } else {
+    if opts.disabled { let _ = move msg; speak_disabled(mut v, label) } else {
         press_area(mut v, label, .Green, true, move msg) { mut v => v.describe_switch(checked) }
         layer(mut v, "hover", .Hover) { mut v => switch_art(mut v, checked, .Hover, false) }
         layer(mut v, "down", .Press) { mut v => switch_art(mut v, checked, .Press, false) }
@@ -156,7 +157,7 @@ pub fn option_row<Msg>(mut v: ui.View<Msg>, key: str, name: str, selected: bool,
     let group = v.open_col(key, ui.Box { w: .Hug, gap: 6.0 })
     let w = opts.width
     let row = v.open_stack("control", ui.Box { w: .Fixed(w), h: .Fixed(30.0) })
-    if opts.disabled { let _ = move msg } else {
+    if opts.disabled { let _ = move msg; speak_disabled(mut v, name) } else {
         press_area(mut v, name, .Blue, true, move msg) { mut v => v.describe_switch(selected) }
         layer(mut v, "hover", .Hover) { mut v => option_art(mut v, name, selected, .Hover, opts) }
         layer(mut v, "down", .Press) { mut v => option_art(mut v, name, selected, .Press, opts) }

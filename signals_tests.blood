@@ -477,3 +477,27 @@ test "the encoder's face has no gap where the original drew its needle" {
     for inset in [14u64, 10, 6, 6, 4, 2, 2, 0, 0, 0, 0] { dial += 4 * (44 - 2 * inset) }
     assert covered == dial
 }
+
+fn draw_off(_s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 10.0 }) { mut v =>
+        totem.button(mut v, "never", "NEVER", totem.Button { disabled: true }, .Never)
+        totem.switch(mut v, "flip", "FLIP", false, totem.Switch { disabled: true }, .Flip)
+        totem.option_row(mut v, "choose", "CHOOSE", false, totem.OptionRow { disabled: true }, .Choose)
+    }
+}
+
+test "screen readers hear that a control is disabled" {
+    let w = ui.Scene.open<Msg>(512, 600.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(State {}, mut sh, ui.OutlineText {}, draw_off)
+    let root = ui.key("root")
+    let controls = [
+        (root.child("never").child("row").child("control"), "NEVER, text, dimmed")
+        (root.child("flip").child("row").child("control"), "FLIP, text, dimmed")
+        (root.child("choose").child("control"), "CHOOSE, text, dimmed")
+    ]
+    for (id, name) in controls {
+        assert w.a11y.speak(id) == "group, dimmed"
+        assert w.a11y.speak(id.child("text")) == name
+    }
+}

@@ -172,6 +172,13 @@ priv fn speak<Msg>(mut v: ui.View<Msg>, text: str) {
     v.text_box("text", text, .Fill, .Fill, quiet)
 }
 
+/// What a screen reader says of a control that is disabled, in place of its `press_area`. Call it before
+/// anything is drawn in the control: `describe` marks the box that was opened or closed last.
+priv fn speak_disabled<Msg>(mut v: ui.View<Msg>, name: str) {
+    v.describe(ui.DISABLED, "")
+    speak(mut v, name)
+}
+
 /// Which pointer state a layer of a control is drawn in.
 @derive(Copy, Eq)
 enum When {
